@@ -321,7 +321,7 @@ final class LockdownProbe {
         guard st == errSecSuccess else { throw ProbeError.ssl(st, "SSLSetIOFuncs") }
         st = SSLSetConnection(ctx, UnsafeRawPointer(bitPattern: Int(fd)))
         guard st == errSecSuccess else { throw ProbeError.ssl(st, "SSLSetConnection") }
-        let identity = try pairing.makeIdentity()
+        let identity = try pairing.makeIdentity(log: log)
         st = SSLSetCertificate(ctx, [identity] as CFArray)
         guard st == errSecSuccess else { throw ProbeError.ssl(st, "SSLSetCertificate") }
         st = SSLSetSessionOption(ctx, .breakOnServerAuth, true)
