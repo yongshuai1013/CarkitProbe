@@ -108,9 +108,15 @@ struct PairingRecord {
         ] as CFDictionary, nil)
         guard status == errSecSuccess else { throw PairingError.keychain(status, "加入憑證") }
 
-        var identity: SecIdentity?
-        status = SecIdentityCreateWithCertificate(nil, cert, &identity)
-        guard status == errSecSuccess, let identity else { throw PairingError.identity(status) }
-        return identity
+        // 新版 SDK 已移除 SecIdentityCreateWithCertificate，改以 keychain 查詢組 identity
+        var out: CFTypeRef?
+        status = SecItemCopyMatching([
+            kSecClass as String: kSecClassIdentity,
+            kSecMatchItemList as String: [cert, secKey],
+            kSecReturnRef as String: kCFBooleanTrue!,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ] as CFDictionary, &out)
+        guard status == errSecSuccess, let out else { throw PairingError.identity(status) }
+        return (out as! SecIdentity)
     }
 }

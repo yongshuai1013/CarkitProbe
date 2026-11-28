@@ -333,7 +333,7 @@ final class LockdownProbe {
             st = SSLHandshake(ctx)
             if st == errSecSuccess { break }
             if st == errSSLWouldBlock { usleep(10_000); continue }
-            if st == errSSLServerAuthCompleted {
+            if st == -9841 { // errSSLServerAuthCompleted（新版 SDK 已移除此常數名，值 -9841）
                 try evaluatePeerTrust(ctx, pairing: pairing)
                 st = SSLSetSessionOption(ctx, .breakOnServerAuth, false)
                 guard st == errSecSuccess else { throw ProbeError.ssl(st, "SSLSetSessionOption(false)") }
