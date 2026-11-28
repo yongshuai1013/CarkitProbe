@@ -80,7 +80,7 @@ struct ContentView: View {
         .navigationViewStyle(.stack)
         .onAppear(perform: loadSavedPairing)
         .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [.propertyList, .data],
+                      allowedContentTypes: [.item],
                       allowsMultipleSelection: false) { result in
             handleImport(result)
         }
