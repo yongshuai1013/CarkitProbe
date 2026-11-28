@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build IPA
+        run: |
+          xcodebuild archive \
+            -project CarkitProbe.xcodeproj \
+            -scheme CarkitProbe \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/CarkitProbe.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            SKIP_INSTALL=NO
+
+          # 手動打包 IPA（未簽名，交由使用者自行簽名安裝）
+          mkdir -p build/Payload
+          cp -R build/CarkitProbe.xcarchive/Products/Applications/CarkitProbe.app build/Payload/
+          cd build && zip -r CarkitProbe.ipa Payload/
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarkitProbe-ipa
+          path: build/CarkitProbe.ipa
