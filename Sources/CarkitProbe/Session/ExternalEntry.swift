@@ -39,7 +39,6 @@ enum ExternalEntry {
         activity.isEligibleForSearch = true
         activity.isEligibleForPrediction = true
         activity.persistentIdentifier = Activity.simulate
-        activity.suggestedInvocationPhrase = "開始模擬位置"
         // NSUserActivity 捷徑的捐贈即 becomeCurrent 本身。
         activity.becomeCurrent()
     }
@@ -50,7 +49,6 @@ enum ExternalEntry {
         activity.isEligibleForSearch = true
         activity.isEligibleForPrediction = true
         activity.persistentIdentifier = Activity.restore
-        activity.suggestedInvocationPhrase = "恢復真實位置"
         activity.becomeCurrent()
     }
 
@@ -60,7 +58,6 @@ enum ExternalEntry {
         activity.isEligibleForSearch = true
         activity.isEligibleForPrediction = true
         activity.persistentIdentifier = Activity.status
-        activity.suggestedInvocationPhrase = "查詢模擬狀態"
         activity.becomeCurrent()
     }
 

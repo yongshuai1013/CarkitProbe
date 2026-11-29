@@ -39,7 +39,7 @@ struct SessionRecoveryRecord: Codable, Equatable {
         case .devFixed:
             return "開發者路固定位置：\(lastReportedLocation.name)\(dest)"
         case .devRoute:
-            return "開發者路路線（\(resolvedMode.label)）：\(lastReportedLocation.name)\(dest)"
+            return "開發者路路線（\(resolvedMode.title)）：\(lastReportedLocation.name)\(dest)"
         }
     }
 

@@ -524,7 +524,7 @@ final class DevRouteController: ObservableObject {
             latitude: start.latitude,
             longitude: start.longitude
         )
-        log("開發者路：中斷恢復——以\(mode.label) \(record.paceMetresPerSecond ?? 0) m/s 從 \(start.latitude), \(start.longitude) 續跑到「\(destinationTarget.name)」")
+        log("開發者路：中斷恢復——以\(mode.title) \(record.paceMetresPerSecond ?? 0) m/s 從 \(start.latitude), \(start.longitude) 續跑到「\(destinationTarget.name)」")
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let route = await self.routePlanner.preview(
