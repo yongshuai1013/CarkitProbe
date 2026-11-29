@@ -14,8 +14,8 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "0.2.0"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: "透過本機回環連線至裝置自身的 lockdown 服務，探測 carkit 服務能否開啟。"
     settings:
@@ -23,3 +23,5 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.yongshuai.carkitprobe
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/CarkitProbe/Accessory/ObjC/CarkitProbe-Bridging-Header.h

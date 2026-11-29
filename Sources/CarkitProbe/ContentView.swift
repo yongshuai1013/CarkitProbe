@@ -2,7 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @StateObject private var log = ProbeLog()
+    @StateObject private var log: ProbeLog
+    @StateObject private var accessory: AccessorySessionController
     @State private var pairing: PairingRecord?
     @State private var pairingStatus = "尚未匯入配對檔"
     @State private var host = "127.0.0.1"
@@ -11,6 +12,14 @@ struct ContentView: View {
     @State private var lastResponse = ""
     @State private var importing = false
     @State private var sharing = false
+    @State private var latitudeText = "25.0478"
+    @State private var longitudeText = "121.5170"
+
+    init() {
+        let log = ProbeLog()
+        _log = StateObject(wrappedValue: log)
+        _accessory = StateObject(wrappedValue: AccessorySessionController(log: { log.append($0) }))
+    }
 
     private var savedPairingURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -53,6 +62,42 @@ struct ContentView: View {
                     .disabled(running || pairing == nil)
                     if !verdict.isEmpty {
                         Text(verdict).font(.headline)
+                    }
+                }
+
+                Section(header: Text("外設定位（固定位置下發）")) {
+                    Text("MFi 憑據：\(accessory.signerStatus)")
+                        .font(.footnote)
+                    Button("重新檢查憑據槽") { accessory.refreshSignerStatus() }
+                    HStack {
+                        Text("緯度")
+                        Spacer()
+                        TextField("latitude", text: $latitudeText)
+                            .multilineTextAlignment(.trailing)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .keyboardType(.numbersAndPunctuation)
+                            .frame(width: 130)
+                    }
+                    HStack {
+                        Text("經度")
+                        Spacer()
+                        TextField("longitude", text: $longitudeText)
+                            .multilineTextAlignment(.trailing)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .keyboardType(.numbersAndPunctuation)
+                            .frame(width: 130)
+                    }
+                    Button("開始下發固定位置") { startAccessory() }
+                        .disabled(accessory.isRunning || pairing == nil)
+                    Button("停止下發", role: .destructive) { accessory.stop() }
+                        .disabled(!accessory.isRunning)
+                    Text(accessoryStatusText)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    if let err = accessory.snapshot.lastError {
+                        Text(err).font(.footnote).foregroundColor(.red)
                     }
                 }
 
@@ -118,6 +163,22 @@ struct ContentView: View {
             log.append("配對檔匯入失敗：\(error)")
             pairingStatus = "匯入失敗：\(error)"
         }
+    }
+
+    private var accessoryStatusText: String {
+        let s = accessory.snapshot
+        func mark(_ on: Bool) -> String { on ? "✓" : "…" }
+        return "連線 \(mark(s.lockdownConnected))｜鏈路 \(mark(s.linkReady))｜識別 \(mark(s.identified))｜鑑權 \(mark(s.authenticated))｜已送 \(s.packetsAcknowledged) 包"
+    }
+
+    private func startAccessory() {
+        guard let data = try? Data(contentsOf: savedPairingURL) else {
+            log.append("外設會話未啟動：讀不到已匯入的配對檔")
+            return
+        }
+        let lat = Double(latitudeText) ?? 25.0478
+        let lon = Double(longitudeText) ?? 121.5170
+        accessory.start(host: host, pairingData: data, latitude: lat, longitude: lon)
     }
 
     private func runProbe() {
