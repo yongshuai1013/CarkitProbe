@@ -133,8 +133,11 @@ final class PathDrawingSession: ObservableObject {
     func removeLast() {
         guard isDrawing, !points.isEmpty else { return }
         points.removeLast()
-        if closedLoop, points.count < 4 || points.last != points.first {
-            closedLoop = false
+        if closedLoop {
+            let stillClosed = points.count >= 4
+                && points.last?.latitude == points.first?.latitude
+                && points.last?.longitude == points.first?.longitude
+            if !stillClosed { closedLoop = false }
         }
         // 段界若落在已刪範圍，回退一段界。
         while let lastBreak = segmentBreaks.last, lastBreak > points.count {
