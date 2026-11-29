@@ -170,7 +170,17 @@ final class DevLocationEngine {
                 timeout: 20,
                 logHandler: verbose ? { event, details in
                     logRef("開發者路 lockdown 事件 \(event)：\(details)")
-                } : nil
+                } : { event, details in
+                    // 量測事件脫離 verbose（0.7.2）：client_chain 與
+                    // first_read_probe 是 -9806 格的判讀證據，檢查路徑
+                    // （verbose:false）也必須入日誌，否則消去槍有沒有
+                    // 上場、第一讀前傳輸層是什麼狀態都判不了。其餘
+                    // lockdown 事件維持原開關行為（不入日誌）。
+                    if event == "lockdown_service_client_chain"
+                        || event == "lockdown_service_first_read_probe" {
+                        logRef("開發者路 lockdown 事件 \(event)：\(details)")
+                    }
+                }
             )
         } catch {
             throw DevLocationError.message("lockdown 會話建立失敗：\(error.localizedDescription)")

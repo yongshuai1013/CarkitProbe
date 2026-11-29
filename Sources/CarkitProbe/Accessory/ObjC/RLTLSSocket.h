@@ -12,6 +12,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly, getter=isTLSActive) BOOL tlsActive;
 @property (nonatomic, assign, readonly, getter=isClosed) BOOL closed;
 
+/// 量測事件回報（0.7.2，-9806 格）：第一讀之前的傳輸層探測結果以
+/// `lockdown_service_first_read_probe` 事件經此通道送出（由
+/// RLLockdownClient 在服務 socket 上設定、轉進 lockdown 事件通道）。
+/// 未設定時探測照做、結果照樣留存進錯誤訊息，只是不發事件。
+@property (nonatomic, copy, nullable) void (^eventHandler)(NSString *event, NSDictionary<NSString *, id> *details);
+
 /// Connects a TCP socket to host:port (e.g. "10.7.0.1", 62078).
 - (nullable instancetype)initConnectedToHost:(NSString *)host
                                         port:(uint16_t)port

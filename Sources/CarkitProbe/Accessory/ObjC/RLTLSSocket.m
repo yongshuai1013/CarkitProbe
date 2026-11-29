@@ -37,6 +37,14 @@ static __thread int RLLastReadAbortErrno = -1;
     SSLContextRef _sslContext;
     CFAbsoluteTime _ioDeadline;
     NSMutableData *_readBuffer;
+    // 握手尾段量測（0.7.2，-9806 格）：SSLHandshake 成功返回的時刻，
+    // 與第一讀之前 MSG_PEEK 探測的留存結果。peek 語意：>0＝有資料待讀、
+    // 0＝對端 FIN、-1＝探測當下出錯（errno 另存）、-2＝無 fd 可探。
+    CFAbsoluteTime _handshakeCompletedAt;
+    BOOL _firstReadProbeDone;
+    long _firstReadProbePeek;
+    int _firstReadProbeErrno;
+    double _firstReadProbeIntervalMs;
 }
 @end
 
@@ -469,7 +477,50 @@ static OSStatus RLSSLWriteFunc(SSLConnectionRef connection, const void *data, si
     }
 
     _sslContext = ctx;
+    _handshakeCompletedAt = CFAbsoluteTimeGetCurrent();
     return YES;
+}
+
+// 握手尾段探測（0.7.2，-9806 格）：第一讀（首次 SSLRead）之前，對
+// 底層 fd 做一次非阻塞 MSG_PEEK（1 byte、不消費），把傳輸層當下
+// 狀態留存並發事件。0.7.1 場證顯示出事那次 SSLRead 根本沒呼叫到
+// 傳輸讀取回調就回 errSSLClosedAbort（RLLastReadAbortErrno 全程
+// -1），指向 SSL 層在握手尾段已把連線標成中止；此探測讓下一場能
+// 三分：peek=0＝對端 FIN、peek=-1 且 errno=ECONNRESET＝對端 RST、
+// peek>0 或 errno=EAGAIN＝傳輸層還活著、屬 SSL 層內部中止。
+// 只量測、不改任何 I/O 行為；每條 TLS 連線只做一次。
+- (void)runFirstReadProbeIfNeeded {
+    if (_firstReadProbeDone || !_sslContext) {
+        return;
+    }
+    _firstReadProbeDone = YES;
+
+    int fd = atomic_load(&_fd);
+    long peek = -2;
+    int probeErrno = 0;
+    if (fd >= 0) {
+        uint8_t byte = 0;
+        ssize_t n = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (n >= 0) {
+            peek = (long)n;
+        } else {
+            peek = -1;
+            probeErrno = errno;
+        }
+    }
+    _firstReadProbePeek = peek;
+    _firstReadProbeErrno = probeErrno;
+    _firstReadProbeIntervalMs = (_handshakeCompletedAt > 0)
+        ? (CFAbsoluteTimeGetCurrent() - _handshakeCompletedAt) * 1000.0
+        : -1.0;
+
+    if (self.eventHandler) {
+        self.eventHandler(@"lockdown_service_first_read_probe", @{
+            @"peek": @(_firstReadProbePeek),
+            @"errno": @(_firstReadProbeErrno),
+            @"interval_ms": @(_firstReadProbeIntervalMs),
+        });
+    }
 }
 
 - (BOOL)writeData:(NSData *)data
@@ -574,6 +625,7 @@ static OSStatus RLSSLWriteFunc(SSLConnectionRef connection, const void *data, si
         size_t need = MIN(length - _readBuffer.length, sizeof(scratch));
 
         if (_sslContext) {
+            [self runFirstReadProbeIfNeeded];
             size_t processed = 0;
             OSStatus st = SSLRead(_sslContext, scratch, need, &processed);
             if (processed > 0) {
@@ -596,8 +648,14 @@ static OSStatus RLSSLWriteFunc(SSLConnectionRef connection, const void *data, si
             if (error) {
                 // errno 留存（ddi-tls-desk §6）：把 RLSSLReadFunc 記下的
                 // 底層 errno 帶進訊息，讓 -9806 在日誌上分得出成因。
+                // 0.7.2 補：若回調全程沒被呼叫到（errno 留存仍 -1），
+                // 改帶握手尾段探測結果（no-io: peek/errno），分對端
+                // RST／FIN 與 SSL 層內部中止。
                 NSString *message;
-                if (RLLastReadAbortErrno > 0) {
+                if (st == errSSLClosedAbort && RLLastReadAbortErrno < 0 && _firstReadProbeDone) {
+                    message = [NSString stringWithFormat:@"TLS read failed (OSStatus %d, no-io: peek=%ld errno=%d)",
+                               (int)st, _firstReadProbePeek, _firstReadProbeErrno];
+                } else if (RLLastReadAbortErrno > 0) {
                     message = [NSString stringWithFormat:@"TLS read failed (OSStatus %d, errno %d: %s)",
                                (int)st, RLLastReadAbortErrno, strerror(RLLastReadAbortErrno)];
                 } else if (RLLastReadAbortErrno == 0) {

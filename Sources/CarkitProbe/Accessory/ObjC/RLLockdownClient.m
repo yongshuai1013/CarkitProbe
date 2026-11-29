@@ -195,6 +195,20 @@ static NSError *RLLockdownErr(RLErrorCode code, NSString *message) {
         [self emit:@"lockdown_service_tls_upgraded" details:@{@"service": serviceName}];
     }
 
+    // 握手尾段量測（0.7.2）：服務 socket 第一讀前的傳輸層探測事件
+    // 轉進本客戶端的 lockdown 事件通道，並補上服務名；socket 本體
+    // 只負責探測與留存，不知服務名也不知日誌去向。
+    __weak RLLockdownClient *weakSelf = self;
+    serviceSocket.eventHandler = ^(NSString *event, NSDictionary<NSString *, id> *details) {
+        RLLockdownClient *strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        NSMutableDictionary *merged = [details mutableCopy];
+        merged[@"service"] = serviceName;
+        [strongSelf emit:event details:merged];
+    };
+
     return serviceSocket;
 }
 
