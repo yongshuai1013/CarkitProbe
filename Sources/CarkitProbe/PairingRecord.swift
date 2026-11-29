@@ -179,8 +179,42 @@ struct PairingRecord {
         return secKey
     }
 
+    // MARK: - 入圈（SecItemAdd 取回 item ref）
+    // run #9 真機實證（2026-11-29）：SecItemAdd 回 OSStatus=0
+    // 卻被判「私鑰入圈失敗」——add 查詢沒帶 kSecReturnRef 時，
+    // SecItemAdd 成功也不回填 result，舊 guard 的 keyItem != nil
+    // 把成功誤判成失敗。修法：add 一律帶 kSecReturnRef 取回
+    // item ref 再判定；撞 errSecDuplicateItem 視為已在圈內，
+    // 改以 dupQuery 查回既有 item ref 續行。每步只用該步 API
+    // 的實際回傳值判定，不共用殘留 status 變數。
+
+    /// 入圈一步：成功回 item ref；失敗記該步實際 OSStatus 後拋錯
+    private func addToKeychain(query: [String: Any], dupQuery: [String: Any],
+                               step: String, log: (String) -> Void) throws -> CFTypeRef {
+        var addQuery = query
+        addQuery[kSecReturnRef as String] = kCFBooleanTrue!
+        var item: CFTypeRef?
+        let addStatus = SecItemAdd(addQuery as CFDictionary, &item)
+        if addStatus == errSecSuccess, let item {
+            log("\(step)成功")
+            return item
+        }
+        if addStatus == errSecDuplicateItem {
+            var existing: CFTypeRef?
+            let queryStatus = SecItemCopyMatching(dupQuery as CFDictionary, &existing)
+            if queryStatus == errSecSuccess, let existing {
+                log("\(step)成功（已在圈內，查回既有件）")
+                return existing
+            }
+            log("\(step)失敗：已在圈內但查回失敗 OSStatus=\(queryStatus)")
+            throw PairingError.keychain(queryStatus, step)
+        }
+        log("\(step)失敗：OSStatus=\(addStatus)")
+        throw PairingError.keychain(addStatus, step)
+    }
+
     /// 以 Host 私鑰＋Host 憑證在 App keychain 內組出 TLS 用 SecIdentity。
-    /// 三步分段記誌：憑證建立／私鑰入圈／身份查詢，各記成敗＋OSStatus。
+    /// 分段記誌：憑證建立／私鑰入圈／憑證入圈／身份查詢，各記成敗＋OSStatus。
     /// 身份查詢的 kSecMatchItemList 餵「入圈取回的 item ref」——
     /// 舊碼餵記憶體內的 SecKey／SecCertificate 物件，真機回 -50
     /// （2026-11-29 run #7 實證：私鑰建立成功後死在身份組裝）。
@@ -196,43 +230,47 @@ struct PairingRecord {
         SecItemDelete([kSecClass as String: kSecClassCertificate,
                        kSecAttrLabel as String: certLabel] as CFDictionary)
 
-        var keyItem: CFTypeRef?
-        var status = SecItemAdd([
-            kSecClass as String: kSecClassKey,
-            kSecValueRef as String: secKey,
-            kSecAttrApplicationTag as String: tag,
-            kSecAttrLabel as String: "CarkitProbe Host Key",
-        ] as CFDictionary, &keyItem)
-        guard status == errSecSuccess, keyItem != nil else {
-            log("私鑰入圈失敗：OSStatus=\(status)")
-            throw PairingError.keychain(status, "私鑰入圈")
-        }
-        log("私鑰入圈成功")
+        let keyItem = try addToKeychain(
+            query: [
+                kSecClass as String: kSecClassKey,
+                kSecValueRef as String: secKey,
+                kSecAttrApplicationTag as String: tag,
+                kSecAttrLabel as String: "CarkitProbe Host Key",
+            ],
+            dupQuery: [
+                kSecClass as String: kSecClassKey,
+                kSecAttrApplicationTag as String: tag,
+                kSecReturnRef as String: kCFBooleanTrue!,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ],
+            step: "私鑰入圈", log: log)
 
-        var certItem: CFTypeRef?
-        status = SecItemAdd([
-            kSecClass as String: kSecClassCertificate,
-            kSecValueRef as String: cert,
-            kSecAttrLabel as String: certLabel,
-        ] as CFDictionary, &certItem)
-        guard status == errSecSuccess, certItem != nil else {
-            log("憑證入圈失敗：OSStatus=\(status)")
-            throw PairingError.keychain(status, "憑證入圈")
-        }
-        log("憑證入圈成功")
+        let certItem = try addToKeychain(
+            query: [
+                kSecClass as String: kSecClassCertificate,
+                kSecValueRef as String: cert,
+                kSecAttrLabel as String: certLabel,
+            ],
+            dupQuery: [
+                kSecClass as String: kSecClassCertificate,
+                kSecAttrLabel as String: certLabel,
+                kSecReturnRef as String: kCFBooleanTrue!,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ],
+            step: "憑證入圈", log: log)
 
         // 新版 SDK 已移除 SecIdentityCreateWithCertificate，改以 keychain 查詢組 identity；
         // 匹配列表用入圈取回的 item ref（certItem／keyItem），不用記憶體物件
         var out: CFTypeRef?
-        status = SecItemCopyMatching([
+        let queryStatus = SecItemCopyMatching([
             kSecClass as String: kSecClassIdentity,
-            kSecMatchItemList as String: [certItem!, keyItem!],
+            kSecMatchItemList as String: [certItem, keyItem],
             kSecReturnRef as String: kCFBooleanTrue!,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ] as CFDictionary, &out)
-        guard status == errSecSuccess, let out else {
-            log("身份查詢失敗：OSStatus=\(status)")
-            throw PairingError.identity(status)
+        guard queryStatus == errSecSuccess, let out else {
+            log("身份查詢失敗：OSStatus=\(queryStatus)")
+            throw PairingError.identity(queryStatus)
         }
         log("身份查詢成功：SecIdentity 已組裝")
         return (out as! SecIdentity)
