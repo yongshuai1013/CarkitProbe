@@ -156,3 +156,14 @@
 "虛擬外設入口探針（CoreAccessories）" = "Virtual Accessory Entry Probe (CoreAccessories)";
 "探測虛擬外設入口" = "Probe Virtual Accessory Entry";
 "查 iOS 15 上有沒有不配對方案用的 CoreAccessories 虛擬外設入口（ACCTransportClient）。只探入口：框架／類別／方法／試建一次會話，建完即拆，不常駐。" = "Checks whether the CoreAccessories virtual accessory entry (ACCTransportClient) used by the no-pairing route exists on iOS 15. Probe only: framework / class / methods / one trial session, torn down immediately.";
+
+/* 介面批 0.6.0 */
+"入口" = "Open";
+"路線" = "Route";
+"外設" = "Accessory";
+"工具" = "Tools";
+"主功能" = "Main";
+"儲存目前路線" = "Save current route";
+"開啟地點（搜尋／收藏／地球／天氣）" = "Open Places (search / favourites / globe / weather)";
+"開啟設定" = "Open Settings";
+"點預設一鍵切換整條路線（目的地、方式、配速、往返）；長按可刪除。用上方「儲存目前路線」把目前路線存成預設。" = "Tap a preset to switch the whole route (destination, mode, pace, round trips); long-press to delete. Use \"Save current route\" above to store the current route as a preset.";

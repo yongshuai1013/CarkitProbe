@@ -1,9 +1,11 @@
 import CoreLocation
 import SwiftUI
 
-/// 開發者路頁面：DDI 掛載、固定位置、路線模擬四方式、跑步環線、
-/// 搖桿、手繪、GPX 與位置擾動。路線與搖桿共用同一組方式／速度
-/// 控制（UI 合併、引擎同形；此偏離 wloc 的分開控制，記於 BUILD-LOG）。
+/// 路線卡（介面批：原開發者路頁改為底部卡片內的捲動區）：DDI 掛載、
+/// 固定位置、路線模擬四方式、跑步環線、搖桿、手繪、GPX 與位置擾動。
+/// 地圖已升為主畫面（HomeMapLayer），本地圖段退場；路線與搖桿共用
+/// 同一組方式／速度控制（UI 合併、引擎同形；此偏離 wloc 的分開
+/// 控制，記於 BUILD-LOG）。
 struct DevRouteView: View {
     @ObservedObject var controller: DevRouteController
     @ObservedObject var planner: RoutePlanner
@@ -16,11 +18,6 @@ struct DevRouteView: View {
     @State private var customKmh: Double = 5
     @State private var showingPacePanel = false
     @State private var showingPresetSave = false
-    @AppStorage("mapSource") private var mapSourceRaw = MapSource.apple.rawValue
-
-    private var mapSource: MapSource {
-        MapSource(rawValue: mapSourceRaw) ?? .apple
-    }
 
     init(controller: DevRouteController) {
         _controller = ObservedObject(wrappedValue: controller)
@@ -31,28 +28,20 @@ struct DevRouteView: View {
     }
 
     var body: some View {
-        Form {
-            mapSection
-            ddiSection
-            fixedSection
-            movementSection
-            routeSection
-            loopSection
-            joystickSection
-            drawingSection
-            gpxSection
-            jitterSection
-        }
-        .navigationTitle("開發者路")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showingPresetSave = true
-                } label: {
-                    Image(systemName: "bookmark")
-                }
-                .disabled(controller.destination == nil)
+        ScrollView {
+            VStack(spacing: 12) {
+                destinationCard
+                ddiSection
+                fixedSection
+                movementSection
+                routeSection
+                loopSection
+                joystickSection
+                drawingSection
+                gpxSection
+                jitterSection
             }
+            .padding(12)
         }
         .sheet(isPresented: $showingPacePanel) {
             PaceEditorView(path: path)
@@ -93,19 +82,6 @@ struct DevRouteView: View {
         }
     }
 
-    /// 模擬進行中（路線或搖桿）才給航向，標記改用方向箭頭；
-    /// 其餘時間 nil（一般圖釘）。起跑預覽只在未開始時出現。
-    private var simulatedBearing: Double? {
-        if path.locksDestination { return path.currentBearing }
-        if joystick.isRunning { return joystick.currentBearing }
-        return nil
-    }
-
-    private var previewStart: (coordinate: CLLocationCoordinate2D, bearing: Double)? {
-        if path.locksDestination || joystick.isRunning { return nil }
-        return path.startPreview
-    }
-
     private func clampedCustomKmh(_ value: Double, mode: MovementMode? = nil) -> Double {
         let range = (mode ?? path.mode).customSpeedRange
         return min(range.upperBound, max(range.lowerBound, value))
@@ -113,38 +89,10 @@ struct DevRouteView: View {
 }
 
 private extension DevRouteView {
-    var mapSection: some View {
-        Section(header: Text("地圖")) {
-            Picker("地圖來源", selection: $mapSourceRaw) {
-                ForEach(MapSource.allCases) { source in
-                    Text(source.title).tag(source.rawValue)
-                }
-            }
-            .pickerStyle(.segmented)
-            ZStack(alignment: .bottomTrailing) {
-                DevMapView(
-                    center: controller.mapCenter,
-                    destination: controller.destination,
-                    simulatedCoordinate: path.currentCoordinate ?? joystick.currentCoordinate,
-                    simulatedBearing: simulatedBearing,
-                    previewStart: previewStart,
-                    mapSource: mapSource,
-                    drawingPoints: drawing.points,
-                    pathCoordinates: path.pathCoordinates,
-                    alternatives: planner.alternatives,
-                    selectedAlternativeIndex: planner.selectedIndex,
-                    loopCandidate: controller.loopCandidate,
-                    onTap: { controller.handleMapTap($0) }
-                )
-                .frame(height: 300)
-                if joystick.isRunning {
-                    JoystickPadView { vector in
-                        joystick.updateVector(vector)
-                    }
-                    .frame(width: 150, height: 150)
-                    .padding(8)
-                }
-            }
+    /// 路線卡頂部的目的地列（原地圖段的附帶資訊）：已選顯示目的地，
+    /// 未選顯示點按提示。地圖本體在主畫面（HomeMapLayer）。
+    var destinationCard: some View {
+        Group {
             if let destination = controller.destination {
                 Text("目的地：\(destination.name)（\(destination.subtitle)）")
                     .font(.footnote)
@@ -155,10 +103,16 @@ private extension DevRouteView {
                     .foregroundColor(.secondary)
             }
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemBackground).opacity(0.85))
+        )
     }
 
     var ddiSection: some View {
-        Section(header: Text("開發者映像（DDI 15.8）")) {
+        CardSection(title: "開發者映像（DDI 15.8）") {
             Text(controller.ddiStatus).font(.footnote)
             Button {
                 controller.ensureMounted()
@@ -176,7 +130,7 @@ private extension DevRouteView {
     }
 
     var fixedSection: some View {
-        Section(header: Text("固定位置")) {
+        CardSection(title: "固定位置") {
             HStack {
                 Text("緯度")
                 Spacer()
@@ -208,7 +162,7 @@ private extension DevRouteView {
 
 private extension DevRouteView {
     var movementSection: some View {
-        Section(header: Text("移動方式與速度（路線／搖桿共用）")) {
+        CardSection(title: "移動方式與速度（路線／搖桿共用）") {
             Picker("移動方式", selection: $path.mode) {
                 ForEach(MovementMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -278,7 +232,21 @@ private extension DevRouteView {
     }
 
     var routeSection: some View {
-        Section(header: Text("路線模擬")) {
+        CardSection(title: "路線模擬") {
+            // 原導航列書籤鈕改為卡內按鈕（介面批）：儲存目前路線為預設。
+            Button {
+                showingPresetSave = true
+            } label: {
+                HStack {
+                    Image(systemName: "bookmark")
+                    Text("儲存目前路線")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .disabled(controller.destination == nil)
             if !controller.routePresets.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -309,7 +277,7 @@ private extension DevRouteView {
                     }
                     .padding(.vertical, 2)
                 }
-                Text("點預設一鍵切換整條路線（目的地、方式、配速、往返）；長按可刪除。右上角書籤鈕儲存目前路線。")
+                Text("點預設一鍵切換整條路線（目的地、方式、配速、往返）；長按可刪除。用上方「儲存目前路線」把目前路線存成預設。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -393,7 +361,7 @@ private extension DevRouteView {
 
 private extension DevRouteView {
     var loopSection: some View {
-        Section(header: Text("跑步環線")) {
+        CardSection(title: "跑步環線") {
             Stepper(
                 value: $controller.loopKilometres,
                 in: 1...50,
@@ -437,7 +405,7 @@ private extension DevRouteView {
     }
 
     var joystickSection: some View {
-        Section(header: Text("搖桿")) {
+        CardSection(title: "搖桿") {
             Text(joystick.isRunning
                  ? "搖桿進行中：在地圖右下角拖動搖桿盤；放開即停在原地，停止才恢復真實位置。"
                  : "開始後搖桿盤會浮在地圖右下角。")
@@ -458,7 +426,7 @@ private extension DevRouteView {
     }
 
     var drawingSection: some View {
-        Section(header: Text("手繪路徑")) {
+        CardSection(title: "手繪路徑") {
             Text("已繪 \(drawing.pointCount) 點 · \(drawing.distanceText) · \(drawing.segmentCount) 段\(drawing.closedLoop ? " · 已閉合繞圈" : "")")
                 .font(.footnote)
             Text("起點為綠色點、目前終點為藍色點。畫一段後可平移／縮放地圖再「分段」續接；點按到起點 25 米內會自動閉合繞圈。")
@@ -492,7 +460,7 @@ private extension DevRouteView {
     }
 
     var gpxSection: some View {
-        Section(header: Text("GPX")) {
+        CardSection(title: "GPX") {
             Button("匯入 GPX 檔案") { importingGPX = true }
             Text(controller.gpxStatus).font(.footnote).foregroundColor(.secondary)
             Text("也可以在「檔案」中以 CarkitProbe 開啟 .gpx（分享導入）。")
@@ -502,7 +470,7 @@ private extension DevRouteView {
     }
 
     var jitterSection: some View {
-        Section(header: Text("位置擾動")) {
+        CardSection(title: "位置擾動") {
             Picker("擾動半徑", selection: $controller.jitterRadius) {
                 ForEach(LocationJitter.availableRadii, id: \.self) { radius in
                     Text(LocationJitter.title(forRadius: radius)).tag(radius)

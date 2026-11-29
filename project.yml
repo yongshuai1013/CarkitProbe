@@ -14,8 +14,8 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleShortVersionString: "0.5.1"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "0.6.0"
+        CFBundleVersion: "7"
         CFBundleDevelopmentRegion: "zh-Hant"
         CFBundleLocalizations:
           - "zh-Hant"

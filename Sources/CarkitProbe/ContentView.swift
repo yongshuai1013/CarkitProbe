@@ -1,6 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 主畫面（介面批 0.6.0，照 Reloc 形狀）：全屏地圖打底，左上狀態
+/// 膠囊、右上地點／設定浮動鈕，中斷恢復與外部呼叫以浮動橫幅呈現，
+/// 底部卡片以分頁裝路線／外設／工具三組既有功能。引擎接線不變。
 struct ContentView: View {
     @StateObject private var log: ProbeLog
     @StateObject private var accessory: AccessorySessionController
@@ -12,6 +15,7 @@ struct ContentView: View {
     /// 連線目標即清單 5 的隧道對端地址（同一 UserDefaults key，設定頁改動即時同步）。
     @AppStorage("tunnelPeerAddress") private var host = "10.7.0.1"
     @AppStorage("tunnelSource") private var tunnelSource = "localDevVPN"
+    @AppStorage("mapSource") private var mapSourceRaw = MapSource.apple.rawValue
     @State private var running = false
     @State private var verdict = ""
     @State private var lastResponse = ""
@@ -22,6 +26,14 @@ struct ContentView: View {
     @State private var recoveryRecord: SessionRecoveryRecord?
     @State private var externalMessage: String?
     @State private var showingPlaces = false
+    @State private var showingSettings = false
+    @State private var cardTab: CardTab = .route
+
+    private enum CardTab {
+        case route
+        case accessory
+        case tools
+    }
 
     init() {
         let log = ProbeLog()
@@ -37,176 +49,27 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationView {
-            Form {
-                Section(header: Text("前置")) {
-                    Text(tunnelSource == "proxyApp"
-                        ? "1. 確認代理應用已連接（回環隧道由它提供，不要斷開）\n2. 匯入本裝置的配對檔（.plist）\n3. 按下探測"
-                        : "1. 先開啟 LocalDevVPN（回環）\n2. 匯入本裝置的配對檔（.plist）\n3. 按下探測")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
+        GeometryReader { geometry in
+            let cardHeight = max(300, geometry.size.height * 0.46)
+            ZStack {
+                HomeMapLayer(
+                    controller: dev,
+                    mapSourceRaw: $mapSourceRaw,
+                    bottomInset: cardHeight
+                )
+                .ignoresSafeArea()
 
-                Section(header: Text("配對檔")) {
-                    Text(pairingStatus).font(.footnote)
-                    Button("匯入配對檔") { importing = true }
-                }
-
-                if let record = recoveryRecord {
-                    Section(header: Text("未結束的模擬（中斷恢復）")) {
-                        Text(record.summaryText)
-                            .font(.footnote)
-                        Text("上次模擬沒有乾淨結束（App 被關閉或中斷）。裝置端的模擬位置可能還鎖存著。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Button("繼續上次模擬") { resumeRecovery() }
-                        Button("丟棄紀錄", role: .destructive) {
-                            SessionRecoveryStore.clear()
-                            recoveryRecord = nil
-                        }
-                    }
-                }
-
-                if let externalMessage {
-                    Section(header: Text("外部呼叫")) {
-                        Text(externalMessage)
-                            .font(.footnote)
-                    }
-                }
-
-                Section(header: Text("探測")) {
-                    HStack {
-                        Text("lockdownd")
-                        Spacer()
-                        TextField("host", text: $host)
-                            .multilineTextAlignment(.trailing)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .frame(width: 130)
-                        Text(":62078").foregroundColor(.secondary)
-                    }
-                    Button {
-                        runProbe()
-                    } label: {
-                        HStack {
-                            if running { ProgressView() }
-                            Text("探測 StartService (carkit)")
-                        }
-                    }
-                    .disabled(running || pairing == nil)
-                    if !verdict.isEmpty {
-                        Text(verdict).font(.headline)
-                    }
-                }
-
-                Section(header: Text("外設定位（固定位置下發）")) {
-                    Text("MFi 憑據：\(accessory.signerStatus)")
-                        .font(.footnote)
-                    Button("重新檢查憑據槽") { accessory.refreshSignerStatus() }
-                    HStack {
-                        Text("緯度")
-                        Spacer()
-                        TextField("latitude", text: $latitudeText)
-                            .multilineTextAlignment(.trailing)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .keyboardType(.numbersAndPunctuation)
-                            .frame(width: 130)
-                    }
-                    HStack {
-                        Text("經度")
-                        Spacer()
-                        TextField("longitude", text: $longitudeText)
-                            .multilineTextAlignment(.trailing)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .keyboardType(.numbersAndPunctuation)
-                            .frame(width: 130)
-                    }
-                    Button("開始下發固定位置") { startAccessory() }
-                        .disabled(accessory.isRunning || pairing == nil)
-                    Button("停止下發", role: .destructive) { accessory.stop() }
-                        .disabled(!accessory.isRunning)
-                    Text(accessoryStatusText)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                    if let err = accessory.snapshot.lastError {
-                        Text(err).font(.footnote).foregroundColor(.red)
-                    }
-                    Toggle("導航級定位", isOn: $accessory.navigationGradeEnabled)
-                    Text("僅外設路。開啟後系統更願意採用模擬位置，但更耗電。下次開始模擬時生效。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                Section(header: Text("虛擬外設入口探針（CoreAccessories）")) {
-                    Text("查 iOS 15 上有沒有不配對方案用的 CoreAccessories 虛擬外設入口（ACCTransportClient）。只探入口：框架／類別／方法／試建一次會話，建完即拆，不常駐。")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                    Button("探測虛擬外設入口") { virtualProbe.run() }
-                        .disabled(virtualProbe.running)
-                    if virtualProbe.running {
-                        ProgressView()
-                    }
-                    ForEach(Array(virtualProbe.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.footnote)
-                    }
-                    if !virtualProbe.verdict.isEmpty {
-                        Text(virtualProbe.verdict).font(.headline)
-                    }
-                }
-
-                Section(header: Text("開發者路（清單 2）")) {
-                    NavigationLink("開啟開發者路（DDI＋模擬位置）") {
-                        DevRouteView(controller: dev)
-                    }
-                    Text("經典 lockdown＋DDI 掛載＋模擬位置下發；含路線、環線、搖桿、手繪、GPX 與擾動。")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-
-                Section(header: Text("地點（清單 3）")) {
-                    NavigationLink("搜尋／收藏／歷史／地球／天氣") {
-                        PlacesView(
-                            store: places,
-                            anchor: dev.mapCenter,
-                            currentSimulated: currentSimulatedTarget,
-                            onApply: applyTarget
-                        )
-                    }
-                    Text("套用地點會同步到開發者路目的地與外設路座標欄，並記入歷史。")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-
-                Section(header: Text("設定（清單 5）")) {
-                    NavigationLink("隧道／搜尋端點／配對導出／支援範圍") {
-                        AppSettingsView()
-                    }
-                }
-
-                if !lastResponse.isEmpty {
-                    Section(header: Text("StartService 回應原文")) {
-                        Text(lastResponse)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                }
-
-                Section(header: Text("日誌")) {
-                    HStack {
-                        Button("匯出日誌") { sharing = true }
-                        Spacer()
-                        Button("清除", role: .destructive) { log.clear() }
-                    }
-                    Text(log.text.isEmpty ? "（尚無日誌）" : log.text)
-                        .font(.system(.caption2, design: .monospaced))
-                        .textSelection(.enabled)
+                VStack(spacing: 0) {
+                    topChrome
+                    bannerStack
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    Spacer(minLength: 0)
+                    bottomCard(height: cardHeight)
                 }
             }
-            .navigationTitle("CarkitProbe")
+            .ignoresSafeArea(edges: .bottom)
         }
-        .navigationViewStyle(.stack)
         .onAppear {
             loadSavedPairing()
             syncDevContext()
@@ -257,6 +120,12 @@ struct ContentView: View {
             }
             .navigationViewStyle(.stack)
         }
+        .sheet(isPresented: $showingSettings) {
+            NavigationView {
+                AppSettingsView()
+            }
+            .navigationViewStyle(.stack)
+        }
         .sheet(isPresented: $importing) {
             DocumentPicker(
                 onPick: { url in
@@ -272,6 +141,133 @@ struct ContentView: View {
         .sheet(isPresented: $sharing) {
             ShareSheet(items: [log.logFileURL])
         }
+    }
+
+    // MARK: - 主畫面 chrome（膠囊／浮動鈕／橫幅／底部卡）
+
+    private var topChrome: some View {
+        HStack(alignment: .top, spacing: 10) {
+            StatusCapsuleView(
+                accessory: accessory,
+                path: dev.pathSim,
+                joystick: dev.joystick,
+                onStop: stopAllSimulations
+            )
+            Spacer()
+            FloatingCircleButton(systemImage: "magnifyingglass") {
+                showingPlaces = true
+            }
+            FloatingCircleButton(systemImage: "gearshape") {
+                showingSettings = true
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private var bannerStack: some View {
+        VStack(spacing: 8) {
+            if let record = recoveryRecord {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("未結束的模擬（中斷恢復）")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                    Text(record.summaryText)
+                        .font(.footnote)
+                    Text("上次模擬沒有乾淨結束（App 被關閉或中斷）。裝置端的模擬位置可能還鎖存著。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    HStack {
+                        Button("繼續上次模擬") { resumeRecovery() }
+                        Spacer()
+                        Button("丟棄紀錄", role: .destructive) {
+                            SessionRecoveryStore.clear()
+                            recoveryRecord = nil
+                        }
+                    }
+                }
+                .bannerCardStyle()
+            }
+            if let externalMessage {
+                HStack(spacing: 8) {
+                    Text(externalMessage)
+                        .font(.footnote)
+                    Spacer()
+                    Button {
+                        self.externalMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .bannerCardStyle()
+            }
+        }
+    }
+
+    private func bottomCard(height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Picker("主功能", selection: $cardTab) {
+                Label("路線", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                    .tag(CardTab.route)
+                Label("外設", systemImage: "car.fill")
+                    .tag(CardTab.accessory)
+                Label("工具", systemImage: "wrench.and.screwdriver")
+                    .tag(CardTab.tools)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+
+            Group {
+                switch cardTab {
+                case .route:
+                    DevRouteView(controller: dev)
+                case .accessory:
+                    AccessoryCardView(
+                        accessory: accessory,
+                        virtualProbe: virtualProbe,
+                        pairingAvailable: pairing != nil,
+                        latitudeText: $latitudeText,
+                        longitudeText: $longitudeText,
+                        onStart: startAccessory
+                    )
+                case .tools:
+                    ToolsCardView(
+                        log: log,
+                        pairingStatus: pairingStatus,
+                        tunnelSource: tunnelSource,
+                        host: $host,
+                        pairingAvailable: pairing != nil,
+                        running: running,
+                        verdict: verdict,
+                        lastResponse: lastResponse,
+                        onImport: { importing = true },
+                        onRunProbe: runProbe,
+                        onOpenPlaces: { showingPlaces = true },
+                        onOpenSettings: { showingSettings = true },
+                        onShareLog: { sharing = true }
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(height: height)
+        .background(
+            TopRoundedBackground()
+                .fill(Color(.systemBackground))
+                .shadow(color: Color.black.opacity(0.25), radius: 12, x: 0, y: -4)
+        )
+    }
+
+    /// 狀態膠囊的停止鈕：停下目前進行中的任一路模擬。
+    private func stopAllSimulations() {
+        if accessory.isRunning { accessory.stop() }
+        if dev.joystick.isRunning { dev.stopJoystick() }
+        if dev.pathSim.locksDestination { dev.stopMovement() }
     }
 
     private func loadSavedPairing() {
@@ -455,12 +451,6 @@ struct ContentView: View {
         dev.setFixed(target.coordinate)
         externalMessage = "已開始模擬：\(target.name)"
         log.append("外部呼叫：開始模擬於「\(target.name)」")
-    }
-
-    private var accessoryStatusText: String {
-        let s = accessory.snapshot
-        func mark(_ on: Bool) -> String { on ? "✓" : "…" }
-        return "連線 \(mark(s.lockdownConnected))｜鏈路 \(mark(s.linkReady))｜識別 \(mark(s.identified))｜鑑權 \(mark(s.authenticated))｜已送 \(s.packetsAcknowledged) 包"
     }
 
     private func startAccessory() {
