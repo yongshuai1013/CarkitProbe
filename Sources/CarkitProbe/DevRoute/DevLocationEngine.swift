@@ -1,3 +1,4 @@
+import CoreLocation
 import CryptoKit
 import Foundation
 
@@ -184,7 +185,7 @@ final class DevLocationEngine {
         packet.append(be32(UInt32(body.count)))
         packet.append(body)
         do {
-            try socket.writeData(packet, timeout: 20)
+            try socket.write(packet, timeout: 20)
         } catch {
             throw DevLocationError.message("送出 plist 失敗：\(error.localizedDescription)")
         }
@@ -221,7 +222,7 @@ final class DevLocationEngine {
         var timedOut = ObjCBool(false)
         let data: Data?
         do {
-            data = try socket.readExactLength(length, timeout: timeout, timedOut: &timedOut)
+            data = try socket.readExactLength(UInt(length), timeout: timeout, timedOut: &timedOut)
         } catch {
             throw DevLocationError.message("讀取失敗：\(error.localizedDescription)")
         }
@@ -306,7 +307,7 @@ extension DevLocationEngine {
         while offset < image.count {
             let end = min(offset + chunkSize, image.count)
             do {
-                try socket.writeData(image.subdata(in: offset..<end), timeout: 60)
+                try socket.write(image.subdata(in: offset..<end), timeout: 60)
             } catch {
                 throw DevLocationError.message("上傳映像中斷（\(offset)/\(image.count)）：\(error.localizedDescription)")
             }
@@ -354,7 +355,7 @@ extension DevLocationEngine {
         packet.append(be32(UInt32(lonText.utf8.count)))
         packet.append(lonText.data(using: .ascii) ?? Data())
         do {
-            try socket.writeData(packet, timeout: 15)
+            try socket.write(packet, timeout: 15)
         } catch {
             throw DevLocationError.message("下發座標失敗：\(error.localizedDescription)")
         }
@@ -367,7 +368,7 @@ extension DevLocationEngine {
         let socket = try startService(client, Self.simulateServiceName)
         defer { socket.close() }
         do {
-            try socket.writeData(be32(1), timeout: 15)
+            try socket.write(be32(1), timeout: 15)
         } catch {
             throw DevLocationError.message("清除模擬失敗：\(error.localizedDescription)")
         }
