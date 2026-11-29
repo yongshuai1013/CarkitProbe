@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var log: ProbeLog
     @StateObject private var accessory: AccessorySessionController
+    @StateObject private var virtualProbe: VirtualEntryProbeController
     @StateObject private var dev: DevRouteController
     @StateObject private var places = PlaceStore()
     @State private var pairing: PairingRecord?
@@ -26,6 +27,7 @@ struct ContentView: View {
         let log = ProbeLog()
         _log = StateObject(wrappedValue: log)
         _accessory = StateObject(wrappedValue: AccessorySessionController(log: { log.append($0) }))
+        _virtualProbe = StateObject(wrappedValue: VirtualEntryProbeController(log: { log.append($0) }))
         _dev = StateObject(wrappedValue: DevRouteController(log: { log.append($0) }))
     }
 
@@ -135,6 +137,23 @@ struct ContentView: View {
                     Text("僅外設路。開啟後系統更願意採用模擬位置，但更耗電。下次開始模擬時生效。")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
+
+                Section(header: Text("虛擬外設入口探針（CoreAccessories）")) {
+                    Text("查 iOS 15 上有沒有不配對方案用的 CoreAccessories 虛擬外設入口（ACCTransportClient）。只探入口：框架／類別／方法／試建一次會話，建完即拆，不常駐。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Button("探測虛擬外設入口") { virtualProbe.run() }
+                        .disabled(virtualProbe.running)
+                    if virtualProbe.running {
+                        ProgressView()
+                    }
+                    ForEach(Array(virtualProbe.lines.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.footnote)
+                    }
+                    if !virtualProbe.verdict.isEmpty {
+                        Text(virtualProbe.verdict).font(.headline)
+                    }
                 }
 
                 Section(header: Text("開發者路（清單 2）")) {
