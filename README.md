@@ -11,7 +11,7 @@ iOS 15 外設定位（carkit 路）的**第一段探針 App**：只探一格—�
   客戶端（本 App 內以純 Swift 實作，不綁 Rust 棧）。
 - 流程：TCP 連自家 lockdownd（127.0.0.1:62078）→ QueryType →
   GetValue(ProductType) → 以裝置自身配對記錄 StartSession →
-  同一條連線升級 TLS（裝置憑證與配對記錄逐字比對＋根錨鏈驗證，皆寫日誌）→
+  同一條連線升級 TLS（裝置憑證以與配對記錄逐字比對釘選放行；根錨鏈驗證只寫日誌作參考）→
   StartService(com.apple.carkit.service) → 回應原文完整顯示並存檔。
 
 ## 判準（預註冊）

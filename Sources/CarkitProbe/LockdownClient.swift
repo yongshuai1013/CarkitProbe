@@ -327,16 +327,27 @@ final class LockdownProbe {
         st = SSLSetSessionOption(ctx, .breakOnServerAuth, true)
         guard st == errSecSuccess else { throw ProbeError.ssl(st, "SSLSetSessionOption") }
 
-        // 握手：在 ServerAuth 完成點停下來，自行驗裝置憑證後再放行
+        // 握手：在 ServerAuth 完成點停下來，自行驗裝置憑證（逐字
+        // 釘選）後直接再呼叫 SSLHandshake 續行——break 是一次性
+        // 停點，不可在此刻 SSLSetSessionOption(false) 關閉它：
+        // run #13 真機實證，同一呼叫在握手前（設 true）成功、
+        // 握手越過 ServerAuth 完成點後（設 false）回
+        // OSStatus=-909 被拒（非 -98xx 系公開 errSSL* 常數）；
+        // 差別只在呼叫時機的 context 狀態，iOS 15 實作不接受
+        // 握手進行中變更 session option。既有 SecureTransport
+        // 客戶端（如 Rust security-framework 的 client builder）
+        // 同採「驗完直接重入 SSLHandshake」一路。
+        var serverAuthPassed = false
         while true {
             if Date() > deadline { throw ProbeError.timeout("TLS 握手") }
             st = SSLHandshake(ctx)
             if st == errSecSuccess { break }
             if st == errSSLWouldBlock { usleep(10_000); continue }
             if st == -9841 { // errSSLServerAuthCompleted（新版 SDK 已移除此常數名，值 -9841）
-                try evaluatePeerTrust(ctx, pairing: pairing)
-                st = SSLSetSessionOption(ctx, .breakOnServerAuth, false)
-                guard st == errSecSuccess else { throw ProbeError.ssl(st, "SSLSetSessionOption(false)") }
+                if !serverAuthPassed {
+                    try evaluatePeerTrust(ctx, pairing: pairing)
+                    serverAuthPassed = true
+                }
                 continue
             }
             throw ProbeError.ssl(st, "SSLHandshake")
@@ -344,9 +355,11 @@ final class LockdownProbe {
         ssl = ctx
     }
 
-    /// 驗證裝置在 TLS 中出示的憑證：與配對記錄的 DeviceCertificate 逐字比對，
-    /// 並以配對記錄的 RootCertificate 為錨做鏈驗證；兩結果都寫入日誌，
-    /// 任一通過才放行，皆不過則中止（照實回報）。
+    /// 驗證裝置在 TLS 中出示的憑證：以與配對記錄的 DeviceCertificate
+    /// 逐字比對（釘選）為準，相符才放行；以配對記錄的 RootCertificate
+    /// 為錨的鏈驗證只記日誌作參考、不作否決——配對根的主體名形狀
+    /// 被 SecTrust 拒（run #13 實證 "An invalid certificate subject
+    /// name was encountered."），而同場 leaf 逐字相符已成立。
     private func evaluatePeerTrust(_ ctx: SSLContext, pairing: PairingRecord) throws {
         var trust: SecTrust?
         let st = SSLCopyPeerTrust(ctx, &trust)
@@ -371,8 +384,8 @@ final class LockdownProbe {
         let chainOK = SecTrustEvaluateWithError(trust, &trustErr)
         log("以配對 RootCertificate 為錨的鏈驗證=\(chainOK)\(chainOK ? "" : "（\(trustErr?.localizedDescription ?? "?")）")")
 
-        guard leafMatches || chainOK else {
-            throw ProbeError.ssl(errSSLBadCert, "裝置憑證驗證不過（leaf 不符且鏈驗證失敗）")
+        guard leafMatches else {
+            throw ProbeError.ssl(errSSLBadCert, "裝置憑證驗證不過（leaf 與配對記錄 DeviceCertificate 逐字不符）")
         }
     }
 }
