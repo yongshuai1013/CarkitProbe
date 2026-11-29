@@ -1,0 +1,459 @@
+import CoreLocation
+import Foundation
+
+/// 開發者路的門面控制器：把 DDI 引擎、合併下發器、路線規劃、路徑
+/// 模擬、搖桿、手繪與環線規劃接成一套界面可直接使用的狀態與動作。
+/// 配對記錄與 lockdown 會話一律沿用第一批共用層。
+@MainActor
+final class DevRouteController: ObservableObject {
+    let routePlanner = RoutePlanner()
+    let pathSim = PathSimulationController()
+    let joystick = JoystickController()
+    let drawing = PathDrawingSession()
+
+    let engine: DevLocationEngine
+    let dispatcher: LocationDispatcher
+    private let log: (String) -> Void
+    private let workQueue = DispatchQueue(label: "carkitprobe.devroute.work")
+
+    @Published var ddiStatus = "尚未檢查 DDI 掛載狀態"
+    @Published var isMounting = false
+    @Published var fixedLatitudeText = "25.0478"
+    @Published var fixedLongitudeText = "121.5170"
+    @Published var fixedStatus = "尚未下發固定位置"
+    @Published var destination: LocationTarget?
+    @Published var mapCenter = CLLocationCoordinate2D(latitude: 25.0478, longitude: 121.5170)
+    @Published var lastDispatchError: String?
+    @Published var jitterRadius: Double = 0 {
+        didSet { dispatcher.setJitterRadius(jitterRadius) }
+    }
+
+    @Published var loopKilometres: Double = 5
+    @Published var loopCandidate: LoopRouteCandidate?
+    @Published var loopStatus = "尚未規劃跑步環線"
+    @Published var isLoopPlanning = false
+    private var loopVariant = 0
+    private var loopTask: Task<Void, Never>?
+    private var loopDebounce: DispatchWorkItem?
+
+    @Published var importedGPXName: String?
+    @Published var gpxStatus = "尚未匯入 GPX"
+
+    private var host = "127.0.0.1"
+    private var pairingData: Data?
+    private var suppressNextClear = false
+
+    let loopPresets: [Double] = [1, 2, 3, 5, 8, 10, 15, 21.1, 42.2]
+
+    init(log: @escaping (String) -> Void) {
+        self.log = log
+        let engine = DevLocationEngine(log: log)
+        self.engine = engine
+        self.dispatcher = LocationDispatcher(engine: engine)
+        wireCallbacks()
+    }
+
+    private func wireCallbacks() {
+        dispatcher.onFailure = { [weak self] message in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastDispatchError = message
+                self.fixedStatus = "下發失敗：\(message)"
+                if self.pathSim.locksDestination {
+                    self.pathSim.fail(message)
+                }
+            }
+        }
+        pathSim.dispatch = { [weak self] coordinate in
+            self?.dispatcher.submit(coordinate)
+        }
+        joystick.dispatch = { [weak self] coordinate in
+            self?.dispatcher.submit(coordinate)
+        }
+        pathSim.onStopped = { [weak self] in self?.handleStopped() }
+        joystick.onStopped = { [weak self] in self?.handleStopped() }
+    }
+
+    private func handleStopped() {
+        if suppressNextClear {
+            suppressNextClear = false
+            return
+        }
+        dispatcher.clear()
+    }
+
+    /// 由主畫面在 host 或配對檔變更時同步上下文。
+    func updateContext(host: String, pairingData: Data?) {
+        self.host = host
+        self.pairingData = pairingData
+        dispatcher.updateContext(host: host, pairingData: pairingData)
+    }
+
+    private func requirePairingData() throws -> Data {
+        guard let pairingData else {
+            throw DevLocationError.message("尚無配對記錄，請先在主畫面匯入配對檔")
+        }
+        return pairingData
+    }
+
+    // MARK: - DDI 掛載
+
+    func ensureMounted() {
+        guard !isMounting else { return }
+        guard let pairingData else {
+            ddiStatus = "DDI 掛載失敗：尚無配對記錄，請先在主畫面匯入配對檔"
+            return
+        }
+        isMounting = true
+        ddiStatus = "正在檢查 DDI 掛載狀態…"
+        let host = host
+        let engine = engine
+        let log = log
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let data = pairingData
+                let record = try RLPairingRecord(plistData: data)
+                if try engine.isDeveloperImageMounted(host: host, record: record) {
+                    self.finishMount("DDI 已掛載，可直接下發模擬位置")
+                    return
+                }
+                var problem: String?
+                if let cached = DDIStore.loadVerifiedCache(problem: &problem) {
+                    log("開發者路：使用已驗證的 DDI 快取（大小與 SHA-256 相符）")
+                    try engine.mountDeveloperImage(
+                        host: host, record: record,
+                        image: cached.image, signature: cached.signature
+                    )
+                    self.finishMount("DDI 掛載完成")
+                    return
+                }
+                if let problem { log("開發者路：\(problem)，改為下載") }
+                DispatchQueue.main.async {
+                    self.ddiStatus = "正在下載 DDI 15.8（約 9.1 MB）…"
+                }
+                DDIStore.download { result in
+                    switch result {
+                    case .failure(let error):
+                        self.finishMountFailure(error.localizedDescription)
+                    case .success(let downloaded):
+                        self.workQueue.async {
+                            do {
+                                try engine.mountDeveloperImage(
+                                    host: host, record: record,
+                                    image: downloaded.image, signature: downloaded.signature
+                                )
+                                self.finishMount("DDI 下載、驗證與掛載完成")
+                            } catch {
+                                self.finishMountFailure(error.localizedDescription)
+                            }
+                        }
+                    }
+                }
+            } catch {
+                self.finishMountFailure(error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishMount(_ message: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.isMounting = false
+            self?.ddiStatus = message
+            self?.log("開發者路：\(message)")
+        }
+    }
+
+    private func finishMountFailure(_ message: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.isMounting = false
+            self?.ddiStatus = "DDI 掛載失敗：\(message)"
+            self?.log("開發者路：DDI 掛載失敗：\(message)")
+        }
+    }
+
+    // MARK: - 固定位置與清除
+
+    func setFixedFromText() {
+        guard
+            let latitude = Double(fixedLatitudeText),
+            let longitude = Double(fixedLongitudeText),
+            GeoMath.isValid(CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
+        else {
+            fixedStatus = "經緯度格式不正確"
+            return
+        }
+        setFixed(CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
+    }
+
+    func setFixed(_ coordinate: CLLocationCoordinate2D) {
+        stopOtherEngines()
+        lastDispatchError = nil
+        destination = LocationTarget(
+            name: "固定位置",
+            subtitle: "開發者路固定下發",
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude
+        )
+        mapCenter = coordinate
+        dispatcher.submit(coordinate)
+        fixedStatus = "固定位置已送入下發佇列；裝置端會鎖存到清除或重啟"
+        log("開發者路：提交固定位置 \(coordinate.latitude), \(coordinate.longitude)")
+    }
+
+    /// 恢復真實位置。移動或搖桿進行中時，經它們的停止路徑送出清除，
+    /// 保證狀態機同步收尾；否則直接由下發器清除。
+    func clearLocation() {
+        if pathSim.locksDestination {
+            pathSim.stop()
+        } else if joystick.isRunning {
+            joystick.stop()
+        } else {
+            dispatcher.clear()
+        }
+        fixedStatus = "已送出清除命令，恢復真實位置"
+    }
+
+    private func stopOtherEngines(exceptJoystick: Bool = false) {
+        if pathSim.locksDestination {
+            suppressNextClear = true
+            pathSim.stop()
+        }
+        if !exceptJoystick, joystick.isRunning {
+            suppressNextClear = true
+            joystick.stop()
+        }
+    }
+
+    // MARK: - 地圖選點與一般路線
+
+    func handleMapTap(_ coordinate: CLLocationCoordinate2D) {
+        mapCenter = coordinate
+        if drawing.isDrawing {
+            drawing.append(coordinate)
+            return
+        }
+        destination = LocationTarget(
+            name: "地圖選點",
+            subtitle: String(format: "%.6f, %.6f", coordinate.latitude, coordinate.longitude),
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude
+        )
+        fixedLatitudeText = String(format: "%.6f", coordinate.latitude)
+        fixedLongitudeText = String(format: "%.6f", coordinate.longitude)
+    }
+
+    func planRoute() {
+        guard let destination else {
+            routePlanner.clear()
+            return
+        }
+        let origin: LocationTarget?
+        if let current = pathSim.currentCoordinate ?? joystick.currentCoordinate {
+            origin = LocationTarget(
+                name: "目前模擬位置",
+                subtitle: "路線起點",
+                latitude: current.latitude,
+                longitude: current.longitude
+            )
+        } else {
+            origin = nil
+        }
+        let mode = pathSim.mode
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let route = await self.routePlanner.preview(
+                to: destination,
+                from: origin,
+                mode: mode,
+                includesAlternatives: true
+            ) {
+                self.pathSim.prepare(route: route, destination: destination, mode: mode)
+            }
+        }
+    }
+
+    func selectAlternative(_ index: Int) {
+        guard
+            let route = routePlanner.selectAlternative(at: index),
+            let destination = routePlanner.destination
+        else { return }
+        pathSim.prepare(route: route, destination: destination, mode: pathSim.mode)
+    }
+
+    func startMovement() {
+        stopOtherEngines(exceptJoystick: false)
+        pathSim.start()
+    }
+
+    func togglePause() {
+        pathSim.togglePause()
+    }
+
+    func stopMovement() {
+        pathSim.stop()
+    }
+
+    // MARK: - 搖桿
+
+    func startJoystick() {
+        if pathSim.locksDestination {
+            suppressNextClear = true
+            pathSim.stop()
+        }
+        joystick.mode = pathSim.mode
+        joystick.speed = pathSim.speed
+        let start = pathSim.currentCoordinate
+            ?? joystick.currentCoordinate
+            ?? destination?.coordinate
+            ?? mapCenter
+        joystick.start(from: start)
+    }
+
+    func stopJoystick() {
+        joystick.stop()
+    }
+
+    // MARK: - 手繪路徑
+
+    func beginDrawing() {
+        drawing.begin()
+    }
+
+    func finishDrawing() {
+        let target = drawing.destinationTarget()
+        guard let path = drawing.finish(), let target else {
+            gpxStatus = "手繪路徑至少需要兩個有效點"
+            return
+        }
+        pathSim.prepare(path: path, destination: target)
+        destination = target
+    }
+
+    func cancelDrawing() {
+        drawing.cancel()
+    }
+
+    // MARK: - GPX 導入與分享導入
+
+    func importGPX(url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            importGPX(data: data, fallbackName: url.deletingPathExtension().lastPathComponent)
+        } catch {
+            gpxStatus = "讀取 GPX 檔案失敗：\(error.localizedDescription)"
+            log("開發者路：\(gpxStatus)")
+        }
+    }
+
+    func importGPX(data: Data, fallbackName: String) {
+        do {
+            let parsed = try GPXDocument.coordinates(from: data)
+            guard let last = parsed.coordinates.last else { throw GPXError.noPoints }
+            let name = parsed.name ?? fallbackName
+            let path = SimulatedPath(
+                coordinates: parsed.coordinates,
+                source: .gpxFile(name: name),
+                displayName: name
+            )
+            guard path.isUsable else { throw GPXError.noPoints }
+            let target = LocationTarget(
+                name: name,
+                subtitle: "GPX 軌跡終點",
+                latitude: last.latitude,
+                longitude: last.longitude
+            )
+            pathSim.prepare(path: path, destination: target)
+            destination = target
+            importedGPXName = name
+            gpxStatus = "已匯入 GPX：\(name)（\(parsed.coordinates.count) 點）"
+            log("開發者路：\(gpxStatus)")
+        } catch {
+            gpxStatus = "GPX 匯入失敗：\(error.localizedDescription)"
+            log("開發者路：\(gpxStatus)")
+        }
+    }
+
+    // MARK: - 跑步環線
+
+    /// 起點優先序照對照表：已選目的地 → 模擬中位置 → 地圖中心。
+    var loopStart: CLLocationCoordinate2D {
+        destination?.coordinate
+            ?? pathSim.currentCoordinate
+            ?? joystick.currentCoordinate
+            ?? mapCenter
+    }
+
+    func scheduleLoopReplan() {
+        loopDebounce?.cancel()
+        guard loopCandidate != nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in self?.planLoop(resetVariant: true) }
+        }
+        loopDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: item)
+    }
+
+    func planLoop(resetVariant: Bool = false) {
+        if resetVariant { loopVariant = 0 }
+        runLoopPlan(firstVariant: loopVariant)
+    }
+
+    func planAnotherLoop() {
+        runLoopPlan(firstVariant: loopVariant + 1)
+    }
+
+    private func runLoopPlan(firstVariant: Int) {
+        loopTask?.cancel()
+        isLoopPlanning = true
+        loopStatus = "正在規劃跑步環線…"
+        let start = loopStart
+        let target = loopKilometres * 1_000
+        loopTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let candidate = try await LoopRouteBuilder.build(
+                    start: start,
+                    target: target,
+                    firstVariant: firstVariant
+                )
+                guard !Task.isCancelled else { return }
+                self.loopCandidate = candidate
+                self.loopVariant = candidate.variant
+                let end = candidate.path.endCoordinate ?? start
+                let destination = LocationTarget(
+                    name: "跑步環線",
+                    subtitle: "起訖同點",
+                    latitude: end.latitude,
+                    longitude: end.longitude
+                )
+                self.pathSim.prepare(path: candidate.path, destination: destination)
+                self.loopStatus = "已規劃 \(String(format: "%.2f", candidate.distance / 1_000)) 公里環線"
+                self.isLoopPlanning = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.loopStatus = LoopRouteFailure.message(for: error)
+                self.isLoopPlanning = false
+            }
+        }
+    }
+
+    var loopCandidateInfo: String? {
+        guard let candidate = loopCandidate else { return nil }
+        let kilometres = candidate.distance / 1_000
+        let minutes = candidate.distance / max(pathSim.speed.metresPerSecond, 0.1) / 60
+        let kcal = LoopRouteGeometry.kilocalories(distance: candidate.distance)
+        var text = String(
+            format: "實際 %.2f 公里 · 預估 %.0f 分鐘 · 約 %.0f 千卡",
+            kilometres, minutes, kcal
+        )
+        if candidate.retraceRatio >= 0.30 {
+            text += " · 注意：約 \(Int((candidate.retraceRatio * 100).rounded()))% 路段重複"
+        }
+        return text
+    }
+}

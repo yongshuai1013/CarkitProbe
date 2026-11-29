@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var log: ProbeLog
     @StateObject private var accessory: AccessorySessionController
+    @StateObject private var dev: DevRouteController
     @State private var pairing: PairingRecord?
     @State private var pairingStatus = "尚未匯入配對檔"
     @State private var host = "127.0.0.1"
@@ -19,6 +20,7 @@ struct ContentView: View {
         let log = ProbeLog()
         _log = StateObject(wrappedValue: log)
         _accessory = StateObject(wrappedValue: AccessorySessionController(log: { log.append($0) }))
+        _dev = StateObject(wrappedValue: DevRouteController(log: { log.append($0) }))
     }
 
     private var savedPairingURL: URL {
@@ -101,6 +103,15 @@ struct ContentView: View {
                     }
                 }
 
+                Section(header: Text("開發者路（清單 2）")) {
+                    NavigationLink("開啟開發者路（DDI＋模擬位置）") {
+                        DevRouteView(controller: dev)
+                    }
+                    Text("經典 lockdown＋DDI 掛載＋模擬位置下發；含路線、環線、搖桿、手繪、GPX 與擾動。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
                 if !lastResponse.isEmpty {
                     Section(header: Text("StartService 回應原文")) {
                         Text(lastResponse)
@@ -123,7 +134,16 @@ struct ContentView: View {
             .navigationTitle("CarkitProbe")
         }
         .navigationViewStyle(.stack)
-        .onAppear(perform: loadSavedPairing)
+        .onAppear {
+            loadSavedPairing()
+            syncDevContext()
+        }
+        .onChange(of: host) { _ in syncDevContext() }
+        .onOpenURL { url in
+            if url.pathExtension.lowercased() == "gpx" {
+                dev.importGPX(url: url)
+            }
+        }
         .sheet(isPresented: $importing) {
             DocumentPicker(
                 onPick: { url in
@@ -159,10 +179,15 @@ struct ContentView: View {
             pairing = record
             pairingStatus = "已匯入（HostID \(String(record.hostID.prefix(8)))…）"
             log.append("配對檔匯入成功並解析完成（欄位齊全）")
+            syncDevContext()
         } catch {
             log.append("配對檔匯入失敗：\(error)")
             pairingStatus = "匯入失敗：\(error)"
         }
+    }
+
+    private func syncDevContext() {
+        dev.updateContext(host: host, pairingData: try? Data(contentsOf: savedPairingURL))
     }
 
     private var accessoryStatusText: String {

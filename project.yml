@@ -14,10 +14,25 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleShortVersionString: "0.2.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: "透過本機回環連線至裝置自身的 lockdown 服務，探測 carkit 服務能否開啟。"
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: "GPX"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.topografix.gpx
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.topografix.gpx
+            UTTypeDescription: "GPS Exchange Format"
+            UTTypeConformsTo:
+              - public.data
+              - public.xml
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - gpx
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yongshuai.carkitprobe
