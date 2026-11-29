@@ -7,6 +7,7 @@ enum PairingError: Error, CustomStringConvertible {
     case missing(String)
     case badPEM(String)
     case keyCreate(String)
+    case certCreate(String)
     case keychain(OSStatus, String)
     case identity(OSStatus)
 
@@ -16,8 +17,9 @@ enum PairingError: Error, CustomStringConvertible {
         case .missing(let k): return "配對檔缺欄位 \(k)"
         case .badPEM(let k): return "欄位 \(k) 的 PEM/DER 解析失敗"
         case .keyCreate(let m): return "SecKey 建立失敗：\(m)"
+        case .certCreate(let k): return "憑證建立失敗：\(k)"
         case .keychain(let s, let w): return "Keychain \(w) 失敗 OSStatus=\(s)"
-        case .identity(let s): return "SecIdentity 建立失敗 OSStatus=\(s)"
+        case .identity(let s): return "身份查詢失敗 OSStatus=\(s)"
         }
     }
 }
@@ -65,6 +67,32 @@ struct PairingRecord {
         guard let cert = SecCertificateCreateWithData(nil, der as CFData) else {
             throw PairingError.badPEM(label)
         }
+        return cert
+    }
+
+    // MARK: - 憑證正規化（比照私鑰）
+    // 配對記錄的憑證欄位與私鑰同形：data 裝 PEM 文字。餵
+    // SecCertificateCreateWithData 前先判形：PEM 去鎧甲解碼
+    // 得 DER；已是 DER（首 byte 0x30）直接用。成敗皆入日誌
+    // （只記型別與長度，不記內容）。
+
+    /// 憑證欄位正規化成 DER；回 (DER, 判形)
+    private static func certificateDER(fromField raw: Data, label: String) throws -> (der: Data, form: String) {
+        let firstByte = raw.first { $0 != 0x20 && $0 != 0x0A && $0 != 0x0D && $0 != 0x09 }
+        if firstByte == 0x2D { // '-'
+            return (try derFromPEM(raw, label: label), "PEM→DER")
+        }
+        return (raw, "DER")
+    }
+
+    /// 組 SecCertificate；成功／失敗各記一行（判形＋DER 長度）
+    func makeCertificate(fromField raw: Data, label: String, log: (String) -> Void) throws -> SecCertificate {
+        let (der, form) = try PairingRecord.certificateDER(fromField: raw, label: label)
+        guard let cert = SecCertificateCreateWithData(nil, der as CFData) else {
+            log("憑證建立失敗：\(label) 原始 \(raw.count) bytes、判形 \(form)、DER \(der.count) bytes")
+            throw PairingError.certCreate(label)
+        }
+        log("憑證建立成功：\(label)（判形 \(form)、DER \(der.count) bytes）")
         return cert
     }
 
@@ -152,41 +180,61 @@ struct PairingRecord {
     }
 
     /// 以 Host 私鑰＋Host 憑證在 App keychain 內組出 TLS 用 SecIdentity。
+    /// 三步分段記誌：憑證建立／私鑰入圈／身份查詢，各記成敗＋OSStatus。
+    /// 身份查詢的 kSecMatchItemList 餵「入圈取回的 item ref」——
+    /// 舊碼餵記憶體內的 SecKey／SecCertificate 物件，真機回 -50
+    /// （2026-11-29 run #7 實證：私鑰建立成功後死在身份組裝）。
     func makeIdentity(log: (String) -> Void = { _ in }) throws -> SecIdentity {
         let secKey = try makeHostPrivateKey(log: log)
-        let cert = try certificate(fromPEM: hostCertificatePEM, label: "HostCertificate")
+        let cert = try makeCertificate(fromField: hostCertificatePEM, label: "HostCertificate", log: log)
 
         let tag = Data("com.yongshuai.carkitprobe.hostkey".utf8)
-        // 清掉舊項目，避免重複匯入時撞 errSecDuplicateItem
+        let certLabel = "CarkitProbe Host Cert"
+        // 先清同 tag／同 label 舊件，避免重複跑撞 errSecDuplicateItem 汙染
         SecItemDelete([kSecClass as String: kSecClassKey,
                        kSecAttrApplicationTag as String: tag] as CFDictionary)
         SecItemDelete([kSecClass as String: kSecClassCertificate,
-                       kSecAttrLabel as String: "CarkitProbe Host Cert"] as CFDictionary)
+                       kSecAttrLabel as String: certLabel] as CFDictionary)
 
+        var keyItem: CFTypeRef?
         var status = SecItemAdd([
             kSecClass as String: kSecClassKey,
             kSecValueRef as String: secKey,
             kSecAttrApplicationTag as String: tag,
             kSecAttrLabel as String: "CarkitProbe Host Key",
-        ] as CFDictionary, nil)
-        guard status == errSecSuccess else { throw PairingError.keychain(status, "加入私鑰") }
+        ] as CFDictionary, &keyItem)
+        guard status == errSecSuccess, keyItem != nil else {
+            log("私鑰入圈失敗：OSStatus=\(status)")
+            throw PairingError.keychain(status, "私鑰入圈")
+        }
+        log("私鑰入圈成功")
 
+        var certItem: CFTypeRef?
         status = SecItemAdd([
             kSecClass as String: kSecClassCertificate,
             kSecValueRef as String: cert,
-            kSecAttrLabel as String: "CarkitProbe Host Cert",
-        ] as CFDictionary, nil)
-        guard status == errSecSuccess else { throw PairingError.keychain(status, "加入憑證") }
+            kSecAttrLabel as String: certLabel,
+        ] as CFDictionary, &certItem)
+        guard status == errSecSuccess, certItem != nil else {
+            log("憑證入圈失敗：OSStatus=\(status)")
+            throw PairingError.keychain(status, "憑證入圈")
+        }
+        log("憑證入圈成功")
 
-        // 新版 SDK 已移除 SecIdentityCreateWithCertificate，改以 keychain 查詢組 identity
+        // 新版 SDK 已移除 SecIdentityCreateWithCertificate，改以 keychain 查詢組 identity；
+        // 匹配列表用入圈取回的 item ref（certItem／keyItem），不用記憶體物件
         var out: CFTypeRef?
         status = SecItemCopyMatching([
             kSecClass as String: kSecClassIdentity,
-            kSecMatchItemList as String: [cert, secKey],
+            kSecMatchItemList as String: [certItem!, keyItem!],
             kSecReturnRef as String: kCFBooleanTrue!,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ] as CFDictionary, &out)
-        guard status == errSecSuccess, let out else { throw PairingError.identity(status) }
+        guard status == errSecSuccess, let out else {
+            log("身份查詢失敗：OSStatus=\(status)")
+            throw PairingError.identity(status)
+        }
+        log("身份查詢成功：SecIdentity 已組裝")
         return (out as! SecIdentity)
     }
 }
