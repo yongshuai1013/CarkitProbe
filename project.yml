@@ -14,10 +14,19 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleShortVersionString: "0.3.0"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "0.4.0"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: "透過本機回環連線至裝置自身的 lockdown 服務，探測 carkit 服務能否開啟。"
+        NSLocationWhenInUseUsageDescription: "用於導航級定位訂閱與天氣定位：開啟導航級定位時，系統會主動向外設請求 GPS 位置。"
+        NSLocationAlwaysAndWhenInUseUsageDescription: "用於在背景維持導航級定位訂閱，讓模擬位置在切到其他 App 時仍被系統採用。"
+        UIBackgroundModes:
+          - audio
+          - location
+        CFBundleURLTypes:
+          - CFBundleURLName: "com.yongshuai.carkitprobe"
+            CFBundleURLSchemes:
+              - carkitprobe
         CFBundleDocumentTypes:
           - CFBundleTypeName: "GPX"
             CFBundleTypeRole: Viewer

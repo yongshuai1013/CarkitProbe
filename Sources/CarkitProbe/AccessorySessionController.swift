@@ -8,11 +8,27 @@ final class AccessorySessionController: ObservableObject {
     @Published private(set) var snapshot = SessionSnapshot()
     @Published private(set) var signerStatus = "尚未檢查"
 
+    /// 清單 1 補：導航級定位開關（照 wloc 1.3 形）。僅外設路顯示、
+    /// 預設關、持久化；開啟後在鑑權通過時開 BestForNavigation 訂閱，
+    /// 系統更願意採用外設位置，但更耗電。下次開始時生效（start 時讀值）。
+    @Published var navigationGradeEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(navigationGradeEnabled, forKey: Self.navigationKey)
+        }
+    }
+    private static let navigationKey = "navigationSubscriptionEnabled"
+
     private var session: AccessoryLocationSession?
     private let log: (String) -> Void
 
+    private let navigationMonitor = LiveCoreLocationMonitor()
+    private var navigationRequested = false
+    private var navigationActive = false
+    private var keepAliveHeld = false
+
     init(log: @escaping (String) -> Void) {
         self.log = log
+        self.navigationGradeEnabled = UserDefaults.standard.bool(forKey: Self.navigationKey)
     }
 
     var isRunning: Bool { snapshot.isRunning }
@@ -57,20 +73,76 @@ final class AccessorySessionController: ObservableObject {
                 logRef("外設事件 \(event.name)：\(event.detail)")
             },
             onSnapshot: { [weak self] snap in
-                DispatchQueue.main.async { self?.snapshot = snap }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.snapshot = snap
+                    if snap.isRunning {
+                        self.handleNavigationSubscription(snap)
+                    } else {
+                        self.handleSessionStoppedUnexpectedly()
+                    }
+                }
             }
         )
         self.session = session
+        // 導航級定位在開始這一刻讀值，下次開始才吃到新設定（wloc 形）。
+        navigationRequested = navigationGradeEnabled
+        navigationActive = false
         session.start(
             configuration: SessionConfiguration(host: host),
             pairing: SavedPairing.lockdown(record: record),
             mfiSigner: signer
         )
+        if !keepAliveHeld {
+            BackgroundKeepAlive.shared.acquire()
+            keepAliveHeld = true
+        }
+        SessionRecoveryStore.save(.fixed(
+            kind: .accessoryFixed,
+            at: LocationTarget(
+                name: "外設固定位置",
+                subtitle: "外設路固定下發",
+                latitude: latitude,
+                longitude: longitude
+            )
+        ))
         log("外設會話啟動：固定位置 \(latitude), \(longitude)（host \(host)）")
+    }
+
+    /// 鑑權通過且開關開啟時，開導航級訂閱讓 locationd 主動向外設請求 GPS。
+    private func handleNavigationSubscription(_ snap: SessionSnapshot) {
+        guard snap.isRunning, snap.authenticated,
+              navigationRequested, !navigationActive else { return }
+        navigationActive = true
+        navigationMonitor.requestAndStart()
+        log("導航級定位：已開啟 BestForNavigation 訂閱（locationd 將主動向外設請求 GPS，較耗電）")
+    }
+
+    /// 會話自行中斷（非使用者按停止）：收掉訂閱與保活，但保留恢復紀錄，
+    /// 供下次啟動時提供續跑（清單 4 中斷恢復）。
+    private func handleSessionStoppedUnexpectedly() {
+        if navigationActive {
+            navigationMonitor.stop()
+            navigationActive = false
+        }
+        if keepAliveHeld {
+            BackgroundKeepAlive.shared.release()
+            keepAliveHeld = false
+        }
     }
 
     func stop() {
         session?.stop()
         session = nil
+        if navigationActive {
+            navigationMonitor.stop()
+            navigationActive = false
+        }
+        navigationRequested = false
+        if keepAliveHeld {
+            BackgroundKeepAlive.shared.release()
+            keepAliveHeld = false
+        }
+        SessionRecoveryStore.clear()
     }
 }

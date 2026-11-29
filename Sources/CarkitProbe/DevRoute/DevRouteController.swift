@@ -42,6 +42,19 @@ final class DevRouteController: ObservableObject {
     private var host = "127.0.0.1"
     private var pairingData: Data?
     private var suppressNextClear = false
+    private var keepAliveHeld = false
+
+    private func acquireKeepAlive() {
+        guard !keepAliveHeld else { return }
+        BackgroundKeepAlive.shared.acquire()
+        keepAliveHeld = true
+    }
+
+    private func releaseKeepAlive() {
+        guard keepAliveHeld else { return }
+        BackgroundKeepAlive.shared.release()
+        keepAliveHeld = false
+    }
 
     let loopPresets: [Double] = [1, 2, 3, 5, 8, 10, 15, 21.1, 42.2]
 
@@ -66,6 +79,8 @@ final class DevRouteController: ObservableObject {
         }
         pathSim.dispatch = { [weak self] coordinate in
             self?.dispatcher.submit(coordinate)
+            // 中斷恢復：移動中隨下發更新紀錄的最後回報位置（無紀錄時自動略過）。
+            SessionRecoveryStore.updateLastReported(coordinate)
         }
         joystick.dispatch = { [weak self] coordinate in
             self?.dispatcher.submit(coordinate)
@@ -75,6 +90,10 @@ final class DevRouteController: ObservableObject {
     }
 
     private func handleStopped() {
+        // 乾淨停止（stop() 路徑）：清恢復紀錄、放掉後台維持。
+        // fail() 不走這裡——失敗屬中斷，紀錄保留供續跑。
+        SessionRecoveryStore.clear()
+        releaseKeepAlive()
         if suppressNextClear {
             suppressNextClear = false
             return
@@ -197,6 +216,16 @@ final class DevRouteController: ObservableObject {
         )
         mapCenter = coordinate
         dispatcher.submit(coordinate)
+        acquireKeepAlive()
+        SessionRecoveryStore.save(.fixed(
+            kind: .devFixed,
+            at: LocationTarget(
+                name: "固定位置",
+                subtitle: "開發者路固定下發",
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude
+            )
+        ))
         fixedStatus = "固定位置已送入下發佇列；裝置端會鎖存到清除或重啟"
         log("開發者路：提交固定位置 \(coordinate.latitude), \(coordinate.longitude)")
     }
@@ -210,6 +239,8 @@ final class DevRouteController: ObservableObject {
             joystick.stop()
         } else {
             dispatcher.clear()
+            SessionRecoveryStore.clear()
+            releaseKeepAlive()
         }
         fixedStatus = "已送出清除命令，恢復真實位置"
     }
@@ -284,6 +315,22 @@ final class DevRouteController: ObservableObject {
     func startMovement() {
         stopOtherEngines(exceptJoystick: false)
         pathSim.start()
+        // 移動真的起來才寫恢復紀錄（phase 已離開 idle／failed 才算）。
+        if pathSim.locksDestination, let destination {
+            let start = pathSim.currentCoordinate ?? mapCenter
+            SessionRecoveryStore.save(.route(
+                from: LocationTarget(
+                    name: "上次回報位置",
+                    subtitle: "中斷恢復起點",
+                    latitude: start.latitude,
+                    longitude: start.longitude
+                ),
+                to: destination,
+                paceMetresPerSecond: pathSim.speed.metresPerSecond,
+                mode: pathSim.mode
+            ))
+            acquireKeepAlive()
+        }
     }
 
     func togglePause() {
@@ -308,6 +355,7 @@ final class DevRouteController: ObservableObject {
             ?? destination?.coordinate
             ?? mapCenter
         joystick.start(from: start)
+        acquireKeepAlive()
     }
 
     func stopJoystick() {
@@ -440,6 +488,80 @@ final class DevRouteController: ObservableObject {
                 self.isLoopPlanning = false
             }
         }
+    }
+
+    // MARK: - 外部套用與中斷恢復（清單 3／4）
+
+    /// 套用一個外部選定的地點（搜尋／收藏／地球／連結解析／URL 呼叫）：
+    /// 設為目的地、移動地圖中心、同步固定位置欄位。是否下發由呼叫端決定。
+    func applyExternalTarget(_ target: LocationTarget) {
+        destination = target
+        mapCenter = target.coordinate
+        fixedLatitudeText = String(format: "%.6f", target.latitude)
+        fixedLongitudeText = String(format: "%.6f", target.longitude)
+        log("開發者路：已套用外部地點「\(target.name)」\(target.coordinate.latitude), \(target.coordinate.longitude)")
+    }
+
+    /// 中斷恢復續跑（路線）：以紀錄裡的方式與速度，從最後回報位置
+    /// 重新規劃到原目的地並直接開始移動。方式與速度一律取紀錄值，
+    /// 不取界面當前值（App 重啟後界面已被重置，wloc 1.0.4 同形教訓）。
+    func resumeRoute(record: SessionRecoveryRecord) {
+        guard let destinationTarget = record.destination else { return }
+        let mode = record.resolvedMode
+        pathSim.mode = mode
+        if let pace = record.paceMetresPerSecond {
+            pathSim.speed = MovementSpeed(
+                title: MovementMode.customSpeedTitle,
+                metresPerSecond: pace
+            )
+        }
+        let start = record.lastReportedLocation
+        mapCenter = start.coordinate
+        destination = destinationTarget
+        let origin = LocationTarget(
+            name: "上次回報位置",
+            subtitle: "中斷恢復起點",
+            latitude: start.latitude,
+            longitude: start.longitude
+        )
+        log("開發者路：中斷恢復——以\(mode.label) \(record.paceMetresPerSecond ?? 0) m/s 從 \(start.latitude), \(start.longitude) 續跑到「\(destinationTarget.name)」")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let route = await self.routePlanner.preview(
+                to: destinationTarget,
+                from: origin,
+                mode: mode,
+                includesAlternatives: true
+            ) {
+                self.pathSim.prepare(route: route, destination: destinationTarget, mode: mode)
+                self.startMovement()
+            } else {
+                self.fixedStatus = "中斷恢復失敗：路線重新規劃未成功，請手動重試"
+                self.log("開發者路：中斷恢復失敗——路線重新規劃未成功")
+            }
+        }
+    }
+
+    /// 目前模擬狀態摘要（狀態查詢捷徑／URL 用）。
+    var statusSummary: String {
+        if pathSim.locksDestination {
+            let phaseText: String
+            switch pathSim.phase {
+            case .moving: phaseText = "移動中"
+            case .paused: phaseText = "已暫停"
+            case .preparing: phaseText = "準備中"
+            case .arrived: phaseText = "已到達"
+            case .stopping: phaseText = "停止中"
+            case .idle: phaseText = "待命"
+            case .failed(let message): phaseText = "失敗：\(message)"
+            }
+            let dest = destination?.name ?? "（無目的地）"
+            return "開發者路：\(phaseText)，目的地 \(dest)"
+        }
+        if joystick.isRunning {
+            return "開發者路：搖桿移動中"
+        }
+        return "開發者路：未在模擬"
     }
 
     var loopCandidateInfo: String? {
