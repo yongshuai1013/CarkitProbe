@@ -38,6 +38,8 @@ struct JoystickVector: Equatable {
 final class JoystickController: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var currentCoordinate: CLLocationCoordinate2D?
+    /// 目前航向（度，正北 0）：搖桿出力方向，供地圖方向箭頭旋轉。
+    @Published private(set) var currentBearing: Double = 0
     @Published private(set) var vector: JoystickVector = .zero
 
     /// 與路線模擬共用同一個移動方式與速度（UI 合併、引擎同形）。
@@ -95,6 +97,7 @@ final class JoystickController: ObservableObject {
         lastTick = now
 
         guard vector.isActive else { return }
+        currentBearing = vector.bearingRadians * 180.0 / Double.pi
 
         let fluctuation = Double.random(in: 0.92...1.08)
         let distance = speed.metresPerSecond * vector.magnitude * elapsed * fluctuation

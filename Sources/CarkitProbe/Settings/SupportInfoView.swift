@@ -61,7 +61,7 @@ struct SupportInfoView: View {
                 HStack {
                     Text("版本")
                     Spacer()
-                    Text("0.4.0")
+                    Text("0.5.0")
                         .foregroundColor(.secondary)
                 }
                 HStack {
@@ -71,7 +71,7 @@ struct SupportInfoView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
-                Text("本機定位模擬工具，僅用於你自己擁有並控制的設備。外設定位需自備 MFi 憑據（App 根目錄 certificate.p7b＋identity.pk8）；憑據槽為空時會話會如實停在鑑權步。")
+                Text("本機定位模擬工具，僅用於你自己擁有並控制的設備。外設定位需自備 MFi 憑據（App 根目錄或 MFi/ 子資料夾內的 certificate.p7b＋identity.pk8，兩處皆認）；憑據槽為空時會話會如實停在鑑權步。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 Text("使用導航、緊急呼叫、出行服務或位置共享前，請務必先恢復真實位置。")
@@ -94,6 +94,27 @@ struct SupportInfoView: View {
                     }
                     .padding(.vertical, 2)
                 }
+            }
+
+            Section(header: Text("增補批（Reloc 1.6.x 對齊）")) {
+                Text("自繪瓦片地圖（OSM／ArcGIS／衛星）＋方向箭頭：地圖來源可在開發者路切換；模擬、搖桿與起跑預覽時標記改用方向箭頭，隨航向旋轉，旋轉地圖視角時保持方向鎖定。瓦片需網路載入。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("手繪分段：分段續接、起訖點綠／藍標示、接近起點自動閉合、分段撤銷（上限 20 層）、退出後可續畫。本 App 繪圖輸入為點按地圖，分段語意建於其上。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("自由配速面板與預設路線：步行／跑步可按配速（分／秒精確到 1 秒、常用配速、km/h 直輸）調整，模擬中途也可開；預設路線快捷欄一鍵切換整組配置。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("NMEA 擬真遙測：衛星數與 HDOP 隨時間緩慢變化、速度／航向帶微漂移、大地水準面分離值由內建 EGM96 模型（1° 格網）給值，不再寫死。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("Stash 防回彈：設定頁可分享規則模板（隧道對端與回環恆直連），貼入 Stash 規則清單最前面使用；它是模板、不是完整配置。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("多語言：繁體／简体／English／日本語／한국어／العربية 六語（設定頁切換、即時生效）；阿拉伯語自動切為由右至左版面。涵蓋主要界面文字，動態狀態文字仍為繁體中文。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section(header: Text("授權")) {

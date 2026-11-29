@@ -14,6 +14,13 @@ struct DevRouteView: View {
     @State private var importingGPX = false
     @State private var useCustomSpeed = false
     @State private var customKmh: Double = 5
+    @State private var showingPacePanel = false
+    @State private var showingPresetSave = false
+    @AppStorage("mapSource") private var mapSourceRaw = MapSource.apple.rawValue
+
+    private var mapSource: MapSource {
+        MapSource(rawValue: mapSourceRaw) ?? .apple
+    }
 
     init(controller: DevRouteController) {
         _controller = ObservedObject(wrappedValue: controller)
@@ -37,6 +44,27 @@ struct DevRouteView: View {
             jitterSection
         }
         .navigationTitle("開發者路")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    showingPresetSave = true
+                } label: {
+                    Image(systemName: "bookmark")
+                }
+                .disabled(controller.destination == nil)
+            }
+        }
+        .sheet(isPresented: $showingPacePanel) {
+            PaceEditorView(path: path)
+        }
+        .sheet(isPresented: $showingPresetSave) {
+            PresetSaveView(controller: controller)
+        }
+        .onChange(of: path.speed) { newSpeed in
+            // 配速面板／預設套用在外部改了速度，本地滑桿狀態跟上。
+            useCustomSpeed = newSpeed.isCustom
+            customKmh = clampedCustomKmh(newSpeed.kilometresPerHour)
+        }
         .onAppear {
             customKmh = clampedCustomKmh(path.speed.kilometresPerHour)
             useCustomSpeed = path.speed.isCustom
@@ -65,6 +93,19 @@ struct DevRouteView: View {
         }
     }
 
+    /// 模擬進行中（路線或搖桿）才給航向，標記改用方向箭頭；
+    /// 其餘時間 nil（一般圖釘）。起跑預覽只在未開始時出現。
+    private var simulatedBearing: Double? {
+        if path.locksDestination { return path.currentBearing }
+        if joystick.isRunning { return joystick.currentBearing }
+        return nil
+    }
+
+    private var previewStart: (coordinate: CLLocationCoordinate2D, bearing: Double)? {
+        if path.locksDestination || joystick.isRunning { return nil }
+        return path.startPreview
+    }
+
     private func clampedCustomKmh(_ value: Double, mode: MovementMode? = nil) -> Double {
         let range = (mode ?? path.mode).customSpeedRange
         return min(range.upperBound, max(range.lowerBound, value))
@@ -74,11 +115,20 @@ struct DevRouteView: View {
 private extension DevRouteView {
     var mapSection: some View {
         Section(header: Text("地圖")) {
+            Picker("地圖來源", selection: $mapSourceRaw) {
+                ForEach(MapSource.allCases) { source in
+                    Text(source.title).tag(source.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
             ZStack(alignment: .bottomTrailing) {
                 DevMapView(
                     center: controller.mapCenter,
                     destination: controller.destination,
                     simulatedCoordinate: path.currentCoordinate ?? joystick.currentCoordinate,
+                    simulatedBearing: simulatedBearing,
+                    previewStart: previewStart,
+                    mapSource: mapSource,
                     drawingPoints: drawing.points,
                     pathCoordinates: path.pathCoordinates,
                     alternatives: planner.alternatives,
@@ -175,6 +225,20 @@ private extension DevRouteView {
                 }
             }
 
+            // 配速／速度膠囊：模擬前與模擬中都可開啟自由配速面板。
+            Button {
+                showingPacePanel = true
+            } label: {
+                HStack {
+                    Image(systemName: "speedometer")
+                    Text(speedCapsuleText)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
             Toggle("自訂速度", isOn: $useCustomSpeed)
                 .onChange(of: useCustomSpeed) { enabled in
                     if enabled {
@@ -204,8 +268,51 @@ private extension DevRouteView {
         }
     }
 
+    /// 速度膠囊文案：步行／跑步以配速呈現，其餘以 km/h。
+    private var speedCapsuleText: String {
+        if path.mode == .walking || path.mode == .running {
+            let pace = PaceFormat.secondsPerKilometre(forMetresPerSecond: path.speed.metresPerSecond)
+            return "配速 \(PaceFormat.text(secondsPerKilometre: pace)) · \(String(format: "%.1f", path.speed.kilometresPerHour)) km/h"
+        }
+        return "速度 \(String(format: "%.1f", path.speed.kilometresPerHour)) km/h"
+    }
+
     var routeSection: some View {
         Section(header: Text("路線模擬")) {
+            if !controller.routePresets.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(controller.routePresets) { preset in
+                            Button {
+                                controller.applyPreset(preset)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.name)
+                                        .font(.footnote)
+                                        .fontWeight(.medium)
+                                    Text(preset.summaryText)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.secondary.opacity(0.12))
+                                .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("刪除預設", role: .destructive) {
+                                    controller.deletePreset(preset)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Text("點預設一鍵切換整條路線（目的地、方式、配速、往返）；長按可刪除。右上角書籤鈕儲存目前路線。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
             Button {
                 controller.planRoute()
             } label: {
@@ -352,11 +459,24 @@ private extension DevRouteView {
 
     var drawingSection: some View {
         Section(header: Text("手繪路徑")) {
-            Text("已繪 \(drawing.pointCount) 點 · \(drawing.distanceText)")
+            Text("已繪 \(drawing.pointCount) 點 · \(drawing.distanceText) · \(drawing.segmentCount) 段\(drawing.closedLoop ? " · 已閉合繞圈" : "")")
                 .font(.footnote)
+            Text("起點為綠色點、目前終點為藍色點。畫一段後可平移／縮放地圖再「分段」續接；點按到起點 25 米內會自動閉合繞圈。")
+                .font(.caption)
+                .foregroundColor(.secondary)
             HStack {
                 Button("開始手繪") { controller.beginDrawing() }
                     .disabled(drawing.isDrawing)
+                Spacer()
+                Button("續畫") { controller.resumeDrawing() }
+                    .disabled(!drawing.canResume)
+            }
+            HStack {
+                Button("分段") { drawing.startNewSegment() }
+                    .disabled(!drawing.isDrawing || drawing.pointCount == 0 || drawing.closedLoop)
+                Spacer()
+                Button("撤銷一段") { drawing.undoSegment() }
+                    .disabled(!drawing.canUndoSegment)
                 Spacer()
                 Button("撤銷一點") { drawing.removeLast() }
                     .disabled(!drawing.isDrawing || drawing.pointCount == 0)
@@ -366,7 +486,7 @@ private extension DevRouteView {
                     .disabled(!drawing.canFinish)
                 Spacer()
                 Button("取消", role: .destructive) { controller.cancelDrawing() }
-                    .disabled(!drawing.isDrawing)
+                    .disabled(!drawing.isDrawing && drawing.pointCount == 0)
             }
         }
     }
@@ -392,6 +512,65 @@ private extension DevRouteView {
             Text("擾動在下發前於 GCJ-02 座標上疊加，預設關閉。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
+        }
+    }
+}
+
+/// 儲存路線預設的表單（標題列書籤鈕開啟）：名稱預填目的地名，
+/// 存的是按下儲存這一刻的目的地、方式、速度與往返配置。
+struct PresetSaveView: View {
+    @ObservedObject var controller: DevRouteController
+    @Environment(\.presentationMode) private var presentationMode
+    @State private var name = ""
+    @State private var failed = false
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("預設名稱")) {
+                    TextField("名稱", text: $name)
+                }
+                if let destination = controller.destination {
+                    Section(header: Text("將儲存的配置")) {
+                        Text("目的地：\(destination.name)")
+                            .font(.footnote)
+                        Text("方式：\(controller.pathSim.mode.title) · 速度 \(String(format: "%.1f", controller.pathSim.speed.kilometresPerHour)) km/h · \(controller.pathSim.lapPlan.title)")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    Text("尚未選擇目的地，無法儲存預設。")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+                if failed {
+                    Text("儲存失敗：沒有目的地。")
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                }
+            }
+            .navigationTitle("儲存路線預設")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { presentationMode.wrappedValue.dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        if controller.saveCurrentPreset(name: name) {
+                            presentationMode.wrappedValue.dismiss()
+                        } else {
+                            failed = true
+                        }
+                    }
+                    .disabled(controller.destination == nil)
+                }
+            }
+            .onAppear {
+                if name.isEmpty {
+                    name = controller.destination?.name ?? ""
+                }
+            }
         }
     }
 }

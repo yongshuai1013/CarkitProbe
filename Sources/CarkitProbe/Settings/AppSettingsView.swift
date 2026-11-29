@@ -14,6 +14,7 @@ struct AppSettingsView: View {
     @AppStorage("tunnelPeerAddress") private var peerAddress = "10.7.0.1"
     @AppStorage(GlobalPlaceSearch.storageKey) private var searchEndpoint = ""
     @AppStorage("weather.enabled") private var weatherEnabled = true
+    @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.system.rawValue
     @State private var keepAliveEnabled = BackgroundKeepAlive.shared.isEnabled
 
     @State private var peerInput = ""
@@ -21,6 +22,7 @@ struct AppSettingsView: View {
     @State private var addressError: String?
     @State private var endpointInput = ""
     @State private var sharingPairing = false
+    @State private var sharingStashRules = false
     @State private var exportStatus = ""
 
     private var pairingFileURL: URL {
@@ -111,6 +113,17 @@ struct AppSettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section(header: Text("介面語言")) {
+                Picker("語言", selection: $appLanguageRaw) {
+                    ForEach(AppLanguage.allCases) { language in
+                        Text(language.title).tag(language.rawValue)
+                    }
+                }
+                Text("阿拉伯語會切換為由右至左版面，其餘語言為由左至右；切換即時生效，涵蓋主要界面文字。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
             Section(header: Text("顯示與維持")) {
                 Toggle("天氣角標", isOn: $weatherEnabled)
                 Toggle("後台維持（靜音音訊）", isOn: $keepAliveEnabled)
@@ -141,6 +154,16 @@ struct AppSettingsView: View {
                     .foregroundColor(.secondary)
             }
 
+            Section(header: Text("Stash 防回彈規則")) {
+                Text("以 Stash 等代理應用提供隧道時，若模擬位置會回彈（跳回真實位置），把隨附規則貼到 Stash 規則清單最前面，讓隧道對端與回環恆直連。規則是模板（對端／本端地址照你的設定對應修改），不要整份取代現有配置。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Button("分享 Stash 防回彈規則檔") {
+                    sharingStashRules = true
+                }
+                .disabled(stashRuleURL == nil)
+            }
+
             Section {
                 NavigationLink("關於／支援範圍（iOS 15 缺格清單）") {
                     SupportInfoView()
@@ -158,6 +181,15 @@ struct AppSettingsView: View {
         .sheet(isPresented: $sharingPairing) {
             ShareSheet(items: [pairingFileURL])
         }
+        .sheet(isPresented: $sharingStashRules) {
+            if let stashRuleURL {
+                ShareSheet(items: [stashRuleURL])
+            }
+        }
+    }
+
+    private var stashRuleURL: URL? {
+        Bundle.main.url(forResource: "stash-anti-rebound", withExtension: "txt")
     }
 
     private var tunnelSourceNote: String {

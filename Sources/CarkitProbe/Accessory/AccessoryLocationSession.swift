@@ -775,7 +775,7 @@ public final class AccessoryLocationSession {
                         }
                         stateLock.unlock()
 
-                        let sentenceMap = try NMEAGenerator.locationSentences(for: target, hdop: 0.5, fixQuality: 2)
+                        let sentenceMap = try NMEAGenerator.locationSentences(for: target, fixQuality: 2)
                         let outgoing = due.compactMap { sentenceMap[$0] }
                         let locMsg = try NMEAGenerator.locationMessage(sentences: outgoing)
                         try link.send(locMsg)

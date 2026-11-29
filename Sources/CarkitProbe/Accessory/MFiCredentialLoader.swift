@@ -1,4 +1,4 @@
-// Loads MFi credentials bundled at the .app root (injected by CI at packaging time, never committed).
+// Loads MFi credentials bundled at the .app root or in the MFi/ subfolder (injected at packaging time, never committed).
 // Derived from ios151/wloc-ios-source (AGPL-3.0). See NOTICE.md.
 import Foundation
 
@@ -19,12 +19,20 @@ struct MFiCredentials {
 }
 
 enum MFiCredentialLoader {
-    // 同步文件夹构建时会把 MFi/ 压平到 .app 根目录，所以按根目录查找，不能带 subdirectory。
+    // 查找順序與 Reloc 同形：先 .app 根目錄，再 MFi/ 子資料夾。
+    // （同步文件夾構建會把 MFi/ 壓平到根目錄，兩處都認。）
+    private static func resourceURL(_ name: String, _ ext: String) -> URL? {
+        if let url = Bundle.main.url(forResource: name, withExtension: ext) {
+            return url
+        }
+        return Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "MFi")
+    }
+
     static func load() throws -> MFiCredentials {
-        guard let certURL = Bundle.main.url(forResource: "certificate", withExtension: "p7b") else {
+        guard let certURL = resourceURL("certificate", "p7b") else {
             throw MFiCredentialError.missing("certificate.p7b")
         }
-        guard let keyURL = Bundle.main.url(forResource: "identity", withExtension: "pk8") else {
+        guard let keyURL = resourceURL("identity", "pk8") else {
             throw MFiCredentialError.missing("identity.pk8")
         }
         let certData = try Data(contentsOf: certURL)

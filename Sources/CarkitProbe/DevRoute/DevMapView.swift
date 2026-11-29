@@ -5,7 +5,10 @@ private final class MapAnnotation: MKPointAnnotation {
     enum Kind {
         case destination
         case simulated
+        case headingArrow
         case drawing
+        case drawingStart
+        case drawingEnd
         case arrow
     }
 
@@ -32,6 +35,12 @@ struct DevMapView: UIViewRepresentable {
     var center: CLLocationCoordinate2D
     var destination: LocationTarget?
     var simulatedCoordinate: CLLocationCoordinate2D?
+    /// 模擬位置的即時航向（度）。非 nil 時模擬標記改用可旋轉方向
+    /// 箭頭（軌跡模擬／搖桿進行中）；nil 時用一般圖釘。
+    var simulatedBearing: Double?
+    /// 起跑預覽：路徑已備妥未開始時，在起點以首段航向顯示箭頭。
+    var previewStart: (coordinate: CLLocationCoordinate2D, bearing: Double)?
+    var mapSource: MapSource = .apple
     var drawingPoints: [CLLocationCoordinate2D]
     var pathCoordinates: [CLLocationCoordinate2D]
     var alternatives: [RouteAlternative]
@@ -61,9 +70,11 @@ struct DevMapView: UIViewRepresentable {
     func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.onTap = onTap
         context.coordinator.updateCenterIfNeeded(center, in: mapView)
+        context.coordinator.applyMapSource(mapSource, in: mapView)
 
         mapView.removeAnnotations(mapView.annotations)
-        mapView.removeOverlays(mapView.overlays)
+        // 瓦片 overlay 由圖源管理，不跟路線折線一起清。
+        mapView.removeOverlays(mapView.overlays.filter { !($0 is MKTileOverlay) })
 
         if let destination {
             let annotation = MapAnnotation()
@@ -75,14 +86,31 @@ struct DevMapView: UIViewRepresentable {
         }
         if let simulatedCoordinate {
             let annotation = MapAnnotation()
-            annotation.kind = .simulated
             annotation.coordinate = simulatedCoordinate
-            annotation.title = "模擬位置"
+            if let simulatedBearing {
+                annotation.kind = .headingArrow
+                annotation.bearing = simulatedBearing
+            } else {
+                annotation.kind = .simulated
+                annotation.title = "模擬位置"
+            }
+            mapView.addAnnotation(annotation)
+        } else if let previewStart {
+            let annotation = MapAnnotation()
+            annotation.kind = .headingArrow
+            annotation.coordinate = previewStart.coordinate
+            annotation.bearing = previewStart.bearing
             mapView.addAnnotation(annotation)
         }
         for (index, point) in drawingPoints.enumerated() {
             let annotation = MapAnnotation()
-            annotation.kind = .drawing
+            if index == 0 {
+                annotation.kind = .drawingStart
+            } else if index == drawingPoints.count - 1 {
+                annotation.kind = .drawingEnd
+            } else {
+                annotation.kind = .drawing
+            }
             annotation.coordinate = point
             annotation.title = "手繪點 \(index + 1)"
             mapView.addAnnotation(annotation)
@@ -121,10 +149,61 @@ struct DevMapView: UIViewRepresentable {
         var onTap: (CLLocationCoordinate2D) -> Void
         weak var mapView: MKMapView?
         private var appliedCenter: CLLocationCoordinate2D?
+        private var appliedSource: MapSource?
 
         init(onTap: @escaping (CLLocationCoordinate2D) -> Void) {
             self.onTap = onTap
         }
+
+        /// 切換地圖來源：非 Apple 來源以 MKTileOverlay 取代底圖。
+        func applyMapSource(_ source: MapSource, in mapView: MKMapView) {
+            guard appliedSource != source else { return }
+            appliedSource = source
+            for overlay in mapView.overlays where overlay is MKTileOverlay {
+                mapView.removeOverlay(overlay)
+            }
+            guard let template = source.tileURLTemplate else { return }
+            let tileOverlay = MKTileOverlay(urlTemplate: template)
+            tileOverlay.canReplaceMapContent = true
+            tileOverlay.maximumZ = source.maximumZoomLevel
+            tileOverlay.tileSize = CGSize(width: 256, height: 256)
+            mapView.addOverlay(tileOverlay, level: .aboveRoads)
+        }
+
+        /// 方向箭頭的旋轉量：航向扣掉地圖相機朝向——使用者雙指旋轉
+        /// Apple 地圖視角時，箭頭同步補償、保持指向真實航向（方向鎖定）。
+        private func arrowTransform(bearing: Double, mapView: MKMapView) -> CGAffineTransform {
+            let effective = (bearing - mapView.camera.heading) * .pi / 180
+            return CGAffineTransform(rotationAngle: effective)
+        }
+
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            for annotation in mapView.annotations {
+                guard let annotation = annotation as? MapAnnotation,
+                      annotation.kind == .headingArrow,
+                      let view = mapView.view(for: annotation) else { continue }
+                view.transform = arrowTransform(bearing: annotation.bearing, mapView: mapView)
+            }
+        }
+
+        /// 導航箭頭圖形（朝上為正北），畫一次重用。
+        private static let arrowImage: UIImage = {
+            let size = CGSize(width: 34, height: 34)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: 17, y: 2))
+                path.addLine(to: CGPoint(x: 28, y: 30))
+                path.addLine(to: CGPoint(x: 17, y: 23.5))
+                path.addLine(to: CGPoint(x: 6, y: 30))
+                path.close()
+                UIColor.systemBlue.setFill()
+                UIColor.white.setStroke()
+                path.lineWidth = 1.6
+                path.fill()
+                path.stroke()
+            }
+        }()
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             guard let mapView else { return }
@@ -147,6 +226,9 @@ struct DevMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let tileOverlay = overlay as? MKTileOverlay {
+                return MKTileOverlayRenderer(tileOverlay: tileOverlay)
+            }
             guard let line = overlay as? MapPolyline else {
                 return MKOverlayRenderer(overlay: overlay)
             }
@@ -184,9 +266,27 @@ struct DevMapView: UIViewRepresentable {
                 view.pinTintColor = .systemBlue
                 view.canShowCallout = true
                 return view
+            case .headingArrow:
+                let identifier = "heading-arrow"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: identifier)
+                    ?? MKAnnotationView(annotation: annotation, reuseIdentifier: identifier)
+                view.annotation = annotation
+                view.image = Self.arrowImage
+                view.centerOffset = .zero
+                view.canShowCallout = false
+                view.transform = arrowTransform(bearing: annotation.bearing, mapView: mapView)
+                return view
             case .drawing:
                 let view = MKPinAnnotationView(annotation: annotation, reuseIdentifier: "drawing")
                 view.pinTintColor = .systemOrange
+                return view
+            case .drawingStart:
+                let view = MKPinAnnotationView(annotation: annotation, reuseIdentifier: "drawingStart")
+                view.pinTintColor = .systemGreen
+                return view
+            case .drawingEnd:
+                let view = MKPinAnnotationView(annotation: annotation, reuseIdentifier: "drawingEnd")
+                view.pinTintColor = .systemBlue
                 return view
             case .arrow:
                 let identifier = "loop-arrow"

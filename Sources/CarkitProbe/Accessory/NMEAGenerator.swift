@@ -91,31 +91,85 @@ public enum NMEAGenerator {
         return (clock, ddmmyy)
     }
 
+    /// 擬真遙測：由時間決定的緩慢自然變化（衛星數、HDOP）。
+    /// 真接收機的衛星數與 HDOP 會隨衛星幾何緩慢漂移，寫死常數一眼
+    /// 假。變化以多個長週期正弦疊加，週期數百秒、無突變；同一時刻
+    /// 多次呼叫結果一致（純函數，不持狀態）。
+    public static func telemetry(at date: Date) -> (satellites: Int, hdop: Double) {
+        let t = date.timeIntervalSince1970
+        let satRaw = 12.0
+            + 2.3 * sin(t / 617.0)
+            + 1.6 * sin(t / 283.0 + 1.7)
+            + 0.7 * sin(t / 101.0 + 4.2)
+        let satellites = min(17, max(8, Int(satRaw.rounded())))
+        let hdopRaw = 0.55
+            + 0.22 * sin(t / 431.0 + 0.6)
+            + 0.13 * sin(t / 197.0 + 2.1)
+        let hdop = min(1.6, max(0.3, hdopRaw))
+        return (satellites, hdop)
+    }
+
+    /// 速度／航向微漂移：移動中疊加 ±3% 量級的緩變；靜止時速度在
+    /// 0 附近微量游走、航向緩慢游移，與真接收機輸出同形。
+    private static func driftedSpeedCourse(
+        speedKnots: Double,
+        courseDegrees: Double,
+        at date: Date
+    ) -> (speed: Double, course: Double) {
+        let t = date.timeIntervalSince1970
+        var speed = speedKnots
+        if speed > 0.05 {
+            let factor = 1.0
+                + 0.020 * sin(t / 149.0 + 0.9)
+                + 0.012 * sin(t / 67.0 + 2.8)
+            speed = max(0.0, speed * factor + 0.03 * sin(t / 211.0 + 1.1))
+        } else {
+            speed = max(0.0, 0.04 + 0.04 * sin(t / 173.0 + 1.3))
+        }
+        let courseWander = speed > 0.5
+            ? 1.6 * sin(t / 233.0 + 0.4) + 0.9 * sin(t / 97.0 + 1.9)
+            : 3.0 * sin(t / 307.0 + 2.6)
+        let course = courseDegrees + courseWander
+        return (speed, course)
+    }
+
     /// Generates NMEA sentences keyed by iAP2 location sentence ID: 1 = GPGGA, 2 = GPRMC.
+    /// `hdop` 為 nil 時用擬真遙測的緩變值；衛星數恆由遙測給；
+    /// GGA 的大地水準面分離欄位由 EGM96 模型給值。
     public static func locationSentences(
         for location: TargetLocation,
         at date: Date = Date(),
-        hdop: Double = 0.5,
+        hdop: Double? = nil,
         fixQuality: Int = 2
     ) throws -> [UInt16: String] {
         let (lat, north) = try formatCoordinate(location.latitude, isLatitude: true)
         let (lon, east) = try formatCoordinate(location.longitude, isLatitude: false)
         let (clock, ddmmyy) = utcTimestampStrings(for: date)
 
+        let telemetry = telemetry(at: date)
         let safeQuality = max(0, min(8, fixQuality))
-        let safeHDOP = hdop.isFinite ? max(0.1, hdop) : 0.5
+        let rawHDOP = hdop ?? telemetry.hdop
+        let safeHDOP = rawHDOP.isFinite ? max(0.1, rawHDOP) : 0.5
         let hdopStr = String(format: "%.1f", safeHDOP)
         let altitudeStr = String(format: "%.1f", location.altitude.isFinite ? location.altitude : 10.0)
-        let speedStr = String(format: "%.1f", max(0.0, location.speedKnots.isFinite ? location.speedKnots : 0.0))
-        let courseNorm = location.courseDegrees.isFinite
-            ? ((location.courseDegrees.truncatingRemainder(dividingBy: 360.0)) + 360.0)
-                .truncatingRemainder(dividingBy: 360.0)
-            : 0.0
+        let drifted = driftedSpeedCourse(
+            speedKnots: location.speedKnots.isFinite ? location.speedKnots : 0.0,
+            courseDegrees: location.courseDegrees.isFinite ? location.courseDegrees : 0.0,
+            at: date
+        )
+        let speedStr = String(format: "%.1f", max(0.0, drifted.speed))
+        let courseNorm = ((drifted.course.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+            .truncatingRemainder(dividingBy: 360.0)
         let courseStr = String(format: "%.1f", courseNorm)
         let rmcMode = safeQuality == 2 ? "D" : "A"
+        let satellitesStr = String(format: "%02d", telemetry.satellites)
+        let geoidStr = String(
+            format: "%.1f",
+            EGM96.geoidHeight(latitude: location.latitude, longitude: location.longitude)
+        )
 
         let gga = sentence(
-            body: "GPGGA,\(clock),\(lat),\(north),\(lon),\(east),\(safeQuality),12,\(hdopStr),\(altitudeStr),M,0.0,M,,"
+            body: "GPGGA,\(clock),\(lat),\(north),\(lon),\(east),\(safeQuality),\(satellitesStr),\(hdopStr),\(altitudeStr),M,\(geoidStr),M,,"
         )
         let rmc = sentence(
             body: "GPRMC,\(clock),A,\(lat),\(north),\(lon),\(east),\(speedStr),\(courseStr),\(ddmmyy),,,\(rmcMode)"

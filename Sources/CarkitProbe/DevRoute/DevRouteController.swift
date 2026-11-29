@@ -39,6 +39,9 @@ final class DevRouteController: ObservableObject {
     @Published var importedGPXName: String?
     @Published var gpxStatus = "尚未匯入 GPX"
 
+    /// 已儲存的路線預設（增補批快捷欄）。
+    @Published var routePresets: [RoutePreset] = RoutePresetStore.load()
+
     private var host = "127.0.0.1"
     private var pairingData: Data?
     private var suppressNextClear = false
@@ -380,6 +383,61 @@ final class DevRouteController: ObservableObject {
 
     func cancelDrawing() {
         drawing.cancel()
+    }
+
+    /// 續畫入口：退出繪圖後由保留的形態接回（增補批）。
+    func resumeDrawing() {
+        drawing.resume()
+    }
+
+    // MARK: - 路線預設（增補批）
+
+    /// 把目前路線配置（目的地＋方式＋速度＋往返）存成預設。
+    /// 沒有目的地時回 false（沒有駐地目標可存）。
+    @discardableResult
+    func saveCurrentPreset(name: String) -> Bool {
+        guard let destination else { return false }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preset = RoutePreset(
+            name: trimmed.isEmpty ? destination.name : trimmed,
+            destinationName: destination.name,
+            latitude: destination.latitude,
+            longitude: destination.longitude,
+            mode: pathSim.mode,
+            speedMetresPerSecond: pathSim.speed.metresPerSecond,
+            lapPlan: pathSim.lapPlan
+        )
+        routePresets.append(preset)
+        RoutePresetStore.save(routePresets)
+        log("開發者路：已儲存路線預設「\(preset.name)」（\(preset.summaryText)）")
+        return true
+    }
+
+    /// 一鍵套用預設：整組切換目的地、方式、速度與往返，並重新規劃。
+    func applyPreset(_ preset: RoutePreset) {
+        let target = LocationTarget(
+            name: preset.destinationName,
+            subtitle: "路線預設",
+            latitude: preset.latitude,
+            longitude: preset.longitude
+        )
+        destination = target
+        mapCenter = target.coordinate
+        fixedLatitudeText = String(format: "%.6f", target.latitude)
+        fixedLongitudeText = String(format: "%.6f", target.longitude)
+        pathSim.mode = preset.mode
+        pathSim.speed = MovementSpeed(
+            title: MovementMode.customSpeedTitle,
+            metresPerSecond: preset.speedMetresPerSecond
+        )
+        pathSim.lapPlan = preset.lapPlan
+        log("開發者路：套用路線預設「\(preset.name)」（\(preset.summaryText)）")
+        planRoute()
+    }
+
+    func deletePreset(_ preset: RoutePreset) {
+        routePresets.removeAll { $0.id == preset.id }
+        RoutePresetStore.save(routePresets)
     }
 
     // MARK: - GPX 導入與分享導入

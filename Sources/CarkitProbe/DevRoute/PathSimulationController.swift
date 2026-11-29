@@ -20,6 +20,9 @@ enum PathSimulationPhase: Equatable {
 final class PathSimulationController: ObservableObject {
     @Published private(set) var phase: PathSimulationPhase = .idle
     @Published private(set) var currentCoordinate: CLLocationCoordinate2D?
+    /// 目前航向（度，正北 0）。移動 tick 依相鄰兩點方位更新，供地圖
+    /// 方向箭頭標記旋轉；起跑預覽時為路徑首段方位。
+    @Published private(set) var currentBearing: Double = 0
     @Published private(set) var distanceTravelled: CLLocationDistance = 0
     @Published private(set) var totalDistance: CLLocationDistance = 0
 
@@ -57,6 +60,19 @@ final class PathSimulationController: ObservableObject {
     var dispatch: ((CLLocationCoordinate2D) -> Void)?
     /// 停止（含到達後不再續跑的收尾）時回調，供外部送出清除命令。
     var onStopped: (() -> Void)?
+
+    /// 中段起跑預覽：路徑已載入但尚未開始（idle）時，起點位置與
+    /// 首段航向——地圖據此在起點顯示方向箭頭，與 Reloc 的「路線
+    /// 中途起跑預覽」同形。移動開始後改由 currentCoordinate 給位置。
+    var startPreview: (coordinate: CLLocationCoordinate2D, bearing: Double)? {
+        guard phase == .idle, let currentPath = path, currentPath.isUsable else { return nil }
+        let coords = currentPath.coordinates
+        guard let first = coords.first else { return nil }
+        for next in coords.dropFirst() where GeoMath.distance(from: first, to: next) > 0.5 {
+            return (first, GeoMath.bearingDegrees(from: first, to: next))
+        }
+        return (first, currentBearing)
+    }
 
     /// 是否已載入可用路徑。界面據此決定顯示路線卡片還是選點卡片。
     var hasUsablePath: Bool {
@@ -136,6 +152,16 @@ final class PathSimulationController: ObservableObject {
         } else {
             pathCoordinates = newPath.coordinates
             pathSourceTitle = newPath.source.title
+        }
+
+        // 預覽航向先取首段方位，箭頭在起跑前就指向正確方向。
+        let previewCoords = newPath.coordinates
+        if let first = previewCoords.first {
+            for next in previewCoords.dropFirst()
+            where GeoMath.distance(from: first, to: next) > 0.5 {
+                currentBearing = GeoMath.bearingDegrees(from: first, to: next)
+                break
+            }
         }
 
         phase = newPath.isUsable
@@ -292,6 +318,10 @@ final class PathSimulationController: ObservableObject {
                     return
                 }
 
+                if let previous = self.currentCoordinate,
+                   GeoMath.distance(from: previous, to: coordinate) > 0.3 {
+                    self.currentBearing = GeoMath.bearingDegrees(from: previous, to: coordinate)
+                }
                 self.currentCoordinate = coordinate
                 let reachedDestination = self.distanceTravelled >= self.totalDistance
                 self.dispatch?(reachedDestination ? destination.coordinate : coordinate)
