@@ -17,6 +17,15 @@ struct AccessoryCardView: View {
                     Text("MFi 憑據：\(accessory.signerStatus)")
                         .font(.footnote)
                     Button("重新檢查憑據槽") { accessory.refreshSignerStatus() }
+                    Picker("傳輸方式", selection: $accessory.transport) {
+                        Text("虛擬端點").tag(AccessoryTransport.virtual)
+                        Text("lockdown 回環").tag(AccessoryTransport.lockdown)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(accessory.isRunning)
+                    Text("虛擬端點不需 LocalDevVPN 與配對檔；lockdown 回環需先開 LocalDevVPN 並匯入配對檔。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                     HStack {
                         Text("緯度")
                         Spacer()
@@ -38,7 +47,7 @@ struct AccessoryCardView: View {
                             .frame(width: 130)
                     }
                     Button("開始下發固定位置") { onStart() }
-                        .disabled(accessory.isRunning || !pairingAvailable)
+                        .disabled(accessory.isRunning || (accessory.transport == .lockdown && !pairingAvailable))
                     Button("停止下發", role: .destructive) { accessory.stop() }
                         .disabled(!accessory.isRunning)
                     Text(accessoryStatusText)

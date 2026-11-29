@@ -6,3 +6,4 @@
 #import "RLLockdownClient.h"
 #import "RLPairingRecord.h"
 #import "VirtualEntryProbe.h"
+#import "RLVirtualAccessoryTransport.h"

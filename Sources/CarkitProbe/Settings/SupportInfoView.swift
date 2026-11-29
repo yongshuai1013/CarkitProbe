@@ -31,12 +31,12 @@ struct SupportInfoView: View {
         GapItem(
             title: "Remote Pairing（遠端配對＋RSD 隧道）",
             requires: "iOS 17+",
-            status: "不適用。替代形：經典 lockdown 配對＋LocalDevVPN 回環，本 App 全部連線皆走此路，已真機證通。"
+            status: "不適用。替代形：經典 lockdown 配對＋LocalDevVPN 回環（開發者路與外設 lockdown 路，已真機證通）；外設路另有 CoreAccessories 虛擬端點可選（免隧道、免配對檔）。"
         ),
         GapItem(
             title: "CoreAccessories 虛擬外設（不配對方案的傳輸段）",
-            requires: "iOS 16+",
-            status: "替代形：傳輸段改走 lockdown 回環 StartService(com.apple.carkit.service)，上層 iAP2／鑑權／Location 棧與 wloc 共用同一套；已真機證通回 Port。"
+            requires: "公開下限 iOS 16+",
+            status: "已接（0.7.0 起）：探針實測 iOS 15.8.8 上入口在——ACCTransportClient 全套可用、會話建立／publish／資料來回皆通；外設路預設走虛擬端點（免隧道、免配對檔），lockdown 回環保留為另一路可選。上層 iAP2／鑑權／Location 棧兩路共用。"
         ),
         GapItem(
             title: "內置隧道（App 自帶 PacketTunnelProvider）",

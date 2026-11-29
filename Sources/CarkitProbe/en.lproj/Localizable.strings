@@ -167,3 +167,7 @@
 "開啟地點（搜尋／收藏／地球／天氣）" = "Open Places (search / favourites / globe / weather)";
 "開啟設定" = "Open Settings";
 "點預設一鍵切換整條路線（目的地、方式、配速、往返）；長按可刪除。用上方「儲存目前路線」把目前路線存成預設。" = "Tap a preset to switch the whole route (destination, mode, pace, round trips); long-press to delete. Use \"Save current route\" above to store the current route as a preset.";
+"傳輸方式" = "Transport";
+"虛擬端點" = "Virtual endpoint";
+"lockdown 回環" = "Lockdown loopback";
+"虛擬端點不需 LocalDevVPN 與配對檔；lockdown 回環需先開 LocalDevVPN 並匯入配對檔。" = "The virtual endpoint needs neither LocalDevVPN nor a pairing file; the lockdown loopback requires LocalDevVPN running and an imported pairing file.";

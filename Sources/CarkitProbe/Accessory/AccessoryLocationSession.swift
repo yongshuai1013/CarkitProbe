@@ -1,7 +1,11 @@
 // Derived from ios151/wloc-ios-source (AGPL-3.0), itself derived from
 // Reukix/Reloc (AGPL-3.0). Adapted for iOS 15 in CarkitProbe:
-// - Remote Pairing and CoreAccessories virtual-accessory paths removed
-//   (facilities absent on iOS 15); classic Lockdown loopback path kept.
+// - Remote Pairing path removed (iOS 17+ facility); classic Lockdown
+//   loopback path kept.
+// - CoreAccessories virtual-accessory path: first removed as "absent on
+//   iOS 15", but the batch-5 probe proved the entry live on iOS 15.8.8
+//   (ACCTransportClient, session create/publish/data round-trip), so the
+//   virtual path is back via our own RLVirtualAccessoryTransport.
 // - MFi signer is optional: an empty credential slot stops the session
 //   honestly at the authentication step instead of faking success.
 // See NOTICE.md and LICENSE-AGPL-3.0.txt.
@@ -108,8 +112,10 @@ public final class LiveLocationBox: @unchecked Sendable {
 }
 
 /// Manages an iAP2 accessory-location session over:
-/// 1) Traditional Lockdown pairing on 10.7.0.1:62078 (the iOS 15 path), OR
-/// 2) An injected RLSocketProtocol (for unit tests).
+/// 1) A CoreAccessories virtual accessory endpoint (no pairing record, no
+///    loopback tunnel; entry proven live on iOS 15.8.8 by the batch-5 probe), OR
+/// 2) Traditional Lockdown pairing on 10.7.0.1:62078, OR
+/// 3) An injected RLSocketProtocol (for unit tests).
 /// Upstream wloc also had a Remote Pairing + RSD path (iOS 17+); it is not
 /// available on iOS 15 and is reported honestly instead of being faked.
 public final class AccessoryLocationSession {
@@ -122,6 +128,7 @@ public final class AccessoryLocationSession {
     private var cancelled = false
     private var runGeneration: UInt64 = 0
     private var activeLockdown: RLLockdownClient?
+    private var activeVirtualTransport: RLVirtualAccessoryTransport?
     private var activeLink: IAP2Link?
     private var activeSocket: (any RLSocketProtocol)?
     private var coreLocationConfirmed = false
@@ -285,6 +292,88 @@ public final class AccessoryLocationSession {
         }
     }
 
+    /// Starts over a CoreAccessories virtual accessory endpoint
+    /// （虛擬端點路：不需配對記錄、不需 LocalDevVPN 回環；
+    /// iAP2 內的 MFi 鑑權照舊跑、簽署器可為 nil＝槽空誠實停）。
+    /// 重連語意照 wloc startVirtual：暫時性失敗退避重連、
+    /// ABI 不相容（錯誤碼 2）或連續失敗 6 次即停並如實報錯。
+    public func startVirtual(
+        configuration: SessionConfiguration,
+        mfiSigner: RLMFiSigner?
+    ) {
+        resetCancellation()
+        queue.async { [weak self] in
+            guard let self else { return }
+            var snapshot = SessionSnapshot()
+            snapshot.isRunning = true
+            snapshot.mode = configuration.mode
+            self.onSnapshot(snapshot)
+
+            var shouldReconnect = true
+            var consecutiveFailures = 0
+            while shouldReconnect && !self.isCancelled() {
+                var reconnectDelay: TimeInterval = 0.5
+                do {
+                    let transport = try RLVirtualAccessoryTransport(eventHandler: { [weak self] event, details in
+                        self?.emitEvent(event, details: details)
+                    })
+                    self.stateLock.lock()
+                    self.activeVirtualTransport = transport
+                    let cancelledNow = self.cancelled
+                    self.stateLock.unlock()
+                    defer {
+                        transport.close()
+                        self.stateLock.lock()
+                        self.activeVirtualTransport = nil
+                        self.stateLock.unlock()
+                    }
+                    if cancelledNow { break }
+                    snapshot.lockdownConnected = true
+                    let outcome = self.runOnSocket(
+                        socket: transport.socket,
+                        configuration: configuration,
+                        mfiSigner: mfiSigner,
+                        initialSnapshot: snapshot,
+                        keepRunningOnExit: configuration.mode == .send
+                    )
+                    snapshot.lockdownConnected = false
+                    switch outcome {
+                    case .completed(let count):
+                        snapshot.packetsAcknowledged = count
+                        shouldReconnect = false
+                    case .fatalError(let message):
+                        snapshot.lastError = message
+                        shouldReconnect = false
+                    case .reconnectRequested(_, let count):
+                        snapshot.packetsAcknowledged = count
+                        consecutiveFailures = 0
+                        reconnectDelay = 0.5
+                    case .recoverableError(let message, let didSend, let count):
+                        snapshot.packetsAcknowledged = count
+                        if didSend { consecutiveFailures = 0 } else { consecutiveFailures += 1 }
+                        reconnectDelay = min(5.0, 0.5 * pow(2.0, Double(min(max(consecutiveFailures - 1, 0), 3))))
+                        self.emitEvent("virtual_reconnecting", details: ["reason": message])
+                    }
+                } catch {
+                    let message = error.localizedDescription
+                    let nsError = error as NSError
+                    let isPermanent = nsError.domain == "com.yongshuai.carkitprobe.virtual-accessory" && nsError.code == 2
+                    consecutiveFailures += 1
+                    self.emitEvent("virtual_error", details: ["detail": message, "attempt": consecutiveFailures], isError: true)
+                    if isPermanent || consecutiveFailures >= 6 {
+                        snapshot.lastError = message
+                        shouldReconnect = false
+                    } else {
+                        reconnectDelay = min(4.0, 0.5 * pow(2.0, Double(consecutiveFailures - 1)))
+                    }
+                }
+                if shouldReconnect { self.sleepCancellable(reconnectDelay, deadline: nil) }
+            }
+            snapshot.isRunning = false
+            self.onSnapshot(snapshot)
+        }
+    }
+
     /// Starts directly over an already-connected socket (used for loopback unit testing).
     public func start(
         socket: any RLSocketProtocol,
@@ -336,10 +425,12 @@ public final class AccessoryLocationSession {
         stateLock.lock()
         let link = activeLink
         let lockdown = activeLockdown
+        let virtualTransport = activeVirtualTransport
         stateLock.unlock()
 
         link?.close()
         lockdown?.cancel()
+        virtualTransport?.close()
     }
 
     private func resetCancellation() {

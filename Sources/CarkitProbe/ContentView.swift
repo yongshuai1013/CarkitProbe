@@ -332,7 +332,8 @@ struct ContentView: View {
         recoveryRecord = nil
         switch record.kind {
         case .accessoryFixed:
-            guard let data = try? Data(contentsOf: savedPairingURL) else {
+            let data = try? Data(contentsOf: savedPairingURL)
+            if accessory.transport == .lockdown && data == nil {
                 externalMessage = "恢復失敗：讀不到已匯入的配對檔。"
                 return
             }
@@ -454,12 +455,10 @@ struct ContentView: View {
     }
 
     private func startAccessory() {
-        guard let data = try? Data(contentsOf: savedPairingURL) else {
-            log.append("外設會話未啟動：讀不到已匯入的配對檔")
-            return
-        }
         let lat = Double(latitudeText) ?? 25.0478
         let lon = Double(longitudeText) ?? 121.5170
+        // 虛擬端點路不需配對檔；lockdown 回環路由控制器檢查缺檔並如實回報。
+        let data = try? Data(contentsOf: savedPairingURL)
         accessory.start(host: host, pairingData: data, latitude: lat, longitude: lon)
     }
 
