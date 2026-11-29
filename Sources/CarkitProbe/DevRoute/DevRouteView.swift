@@ -113,6 +113,12 @@ private extension DevRouteView {
 
     var ddiSection: some View {
         CardSection(title: "開發者映像（DDI 15.8）") {
+            // DDI 狀態列（0.7.1）：來源／版本／快取有無／雜湊驗過／
+            // 掛載進度一律上界面，取代以往只寫日誌的形狀。框架文字
+            // 走本地化鍵（%@ 為動態狀態值，照慣例繁中）。
+            Text("DDI 狀態：來源 doronz88 倉庫 · 版本 15.8 · 快取 \(controller.ddiCacheStateText) · 雜湊 \(controller.ddiHashStateText) · 掛載 \(controller.ddiMountStateText)")
+                .font(.footnote)
+                .foregroundColor(.secondary)
             Text(controller.ddiStatus).font(.footnote)
             Button {
                 controller.ensureMounted()
@@ -127,6 +133,7 @@ private extension DevRouteView {
                 controller.clearLocation()
             }
         }
+        .onAppear { controller.refreshDDIPresence() }
     }
 
     var fixedSection: some View {

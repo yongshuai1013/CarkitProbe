@@ -18,6 +18,13 @@ final class DevRouteController: ObservableObject {
 
     @Published var ddiStatus = "尚未檢查 DDI 掛載狀態"
     @Published var isMounting = false
+    /// DDI 狀態列（0.7.1）：快取有無／雜湊驗過／掛載進度，取代以往
+    /// 這些資訊只寫日誌、界面看不到的形狀。值為動態狀態文字，照
+    /// 全 App 慣例以繁中呈現；狀態列框架文字走本地化鍵（見
+    /// DevRouteView.ddiSection）。
+    @Published var ddiCacheStateText = "未檢查"
+    @Published var ddiHashStateText = "未驗"
+    @Published var ddiMountStateText = "未檢查"
     @Published var fixedLatitudeText = "25.0478"
     @Published var fixedLongitudeText = "121.5170"
     @Published var fixedStatus = "尚未下發固定位置"
@@ -67,6 +74,13 @@ final class DevRouteController: ObservableObject {
         self.engine = engine
         self.dispatcher = LocationDispatcher(engine: engine)
         wireCallbacks()
+        ddiCacheStateText = DDIStore.cacheFilesPresent() ? "有" : "無"
+    }
+
+    /// 界面出現時刷新快取在位狀態（僅 stat，不讀內容）；雜湊與
+    /// 掛載狀態由掛載流程推進，不在此重驗。
+    func refreshDDIPresence() {
+        ddiCacheStateText = DDIStore.cacheFilesPresent() ? "有" : "無"
     }
 
     private func wireCallbacks() {
@@ -128,6 +142,7 @@ final class DevRouteController: ObservableObject {
         }
         isMounting = true
         ddiStatus = "正在檢查 DDI 掛載狀態…"
+        ddiMountStateText = "檢查中"
         let host = host
         let engine = engine
         let log = log
@@ -140,9 +155,14 @@ final class DevRouteController: ObservableObject {
                     self.finishMount("DDI 已掛載，可直接下發模擬位置")
                     return
                 }
+                DispatchQueue.main.async { self.ddiMountStateText = "未掛載" }
                 var problem: String?
                 if let cached = DDIStore.loadVerifiedCache(problem: &problem) {
                     log("開發者路：使用已驗證的 DDI 快取（大小與 SHA-256 相符）")
+                    DispatchQueue.main.async {
+                        self.ddiCacheStateText = "有"
+                        self.ddiHashStateText = "已驗過"
+                    }
                     try engine.mountDeveloperImage(
                         host: host, record: record,
                         image: cached.image, signature: cached.signature
@@ -150,15 +170,30 @@ final class DevRouteController: ObservableObject {
                     self.finishMount("DDI 掛載完成")
                     return
                 }
-                if let problem { log("開發者路：\(problem)，改為下載") }
+                if let problem {
+                    log("開發者路：\(problem)，改為下載")
+                    DispatchQueue.main.async {
+                        if problem.hasPrefix("DDI 快取驗證不過") {
+                            self.ddiHashStateText = "驗證不過"
+                        } else {
+                            self.ddiCacheStateText = "無"
+                        }
+                    }
+                }
                 DispatchQueue.main.async {
                     self.ddiStatus = "正在下載 DDI 15.8（約 9.1 MB）…"
+                    self.ddiMountStateText = "下載中"
                 }
                 DDIStore.download { result in
                     switch result {
                     case .failure(let error):
                         self.finishMountFailure(error.localizedDescription)
                     case .success(let downloaded):
+                        DispatchQueue.main.async {
+                            self.ddiCacheStateText = "有"
+                            self.ddiHashStateText = "已驗過"
+                            self.ddiMountStateText = "未掛載"
+                        }
                         self.workQueue.async {
                             do {
                                 try engine.mountDeveloperImage(
@@ -182,6 +217,7 @@ final class DevRouteController: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.isMounting = false
             self?.ddiStatus = message
+            self?.ddiMountStateText = "已掛載"
             self?.log("開發者路：\(message)")
         }
     }
@@ -190,6 +226,7 @@ final class DevRouteController: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.isMounting = false
             self?.ddiStatus = "DDI 掛載失敗：\(message)"
+            self?.ddiMountStateText = "掛載失敗"
             self?.log("開發者路：DDI 掛載失敗：\(message)")
         }
     }

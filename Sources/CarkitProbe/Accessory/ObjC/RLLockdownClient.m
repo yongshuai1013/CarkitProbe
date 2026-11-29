@@ -167,9 +167,21 @@ static NSError *RLLockdownErr(RLErrorCode code, NSString *message) {
     }
 
     if (enableServiceSSL) {
+        // 消去槍（ddi-tls-desk §7 第 3 槍）：服務連線的客戶端呈現改探針形
+        // ——證書陣列只帶 [identity]、不帶 RootCertificate；控制連線照舊
+        // 用 _sslCertificates（含根憑證）。分 H4（服務端點挑呈現）與 H1。
+        NSArray *serviceCertificates = [_pairingRecord copySSLIdentityOnlyArrayWithError:error];
+        if (!serviceCertificates) {
+            [serviceSocket close];
+            return nil;
+        }
+        [self emit:@"lockdown_service_client_chain"
+           details:@{@"service": serviceName,
+                     @"certificates": @(serviceCertificates.count),
+                     @"shape": @"identity-only"}];
         SecCertificateRef rootCert = [_pairingRecord copyRootCertificate];
         SecCertificateRef deviceCert = [_pairingRecord copyDeviceCertificate];
-        BOOL upgraded = [serviceSocket upgradeToTLSWithCertificates:_sslCertificates
+        BOOL upgraded = [serviceSocket upgradeToTLSWithCertificates:serviceCertificates
                                                     rootCertificate:rootCert
                                                   deviceCertificate:deviceCert
                                                             timeout:timeout

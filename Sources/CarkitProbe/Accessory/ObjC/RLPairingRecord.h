@@ -29,6 +29,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Returns an array suitable for SSLSetCertificate: @[SecIdentityRef, optional RootCertificate].
 - (nullable NSArray *)copySSLCertificateArrayWithError:(NSError * _Nullable * _Nullable)error;
 
+/// Returns an array suitable for SSLSetCertificate containing ONLY the identity
+/// (no RootCertificate). Probe-shaped client presentation, used for service
+/// connections (the socket opened after StartService) — see ddi-tls-desk H4.
+- (nullable NSArray *)copySSLIdentityOnlyArrayWithError:(NSError * _Nullable * _Nullable)error;
+
 /// Returns the parsed RootCertificate from the pairing record, if present. Caller owns CFRelease().
 - (nullable SecCertificateRef)copyRootCertificate CF_RETURNS_RETAINED;
 

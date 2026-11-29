@@ -193,6 +193,12 @@ static NSError *RLPairError(NSString *message) {
     return [result copy];
 }
 
+- (nullable NSArray *)copySSLIdentityOnlyArrayWithError:(NSError * _Nullable * _Nullable)error {
+    SecIdentityRef identity = [self copyClientIdentityWithError:error];
+    if (!identity) return nil;
+    return @[(__bridge_transfer id)identity];
+}
+
 - (nullable SecCertificateRef)copyCertificateFromPEMData:(nullable NSData *)pemData CF_RETURNS_RETAINED {
     if (pemData.length == 0) {
         return NULL;

@@ -171,3 +171,4 @@
 "虛擬端點" = "虚拟端点";
 "lockdown 回環" = "lockdown 回环";
 "虛擬端點不需 LocalDevVPN 與配對檔；lockdown 回環需先開 LocalDevVPN 並匯入配對檔。" = "虚拟端点不需 LocalDevVPN 与配对文件；lockdown 回环需先开 LocalDevVPN 并导入配对文件。";
+"DDI 狀態：來源 doronz88 倉庫 · 版本 15.8 · 快取 %@ · 雜湊 %@ · 掛載 %@" = "DDI 状态：来源 doronz88 仓库 · 版本 15.8 · 缓存 %@ · 哈希 %@ · 挂载 %@";

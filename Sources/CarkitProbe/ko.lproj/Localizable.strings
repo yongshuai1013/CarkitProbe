@@ -171,3 +171,4 @@
 "虛擬端點" = "가상 엔드포인트";
 "lockdown 回環" = "lockdown 루프백";
 "虛擬端點不需 LocalDevVPN 與配對檔；lockdown 回環需先開 LocalDevVPN 並匯入配對檔。" = "가상 엔드포인트는 LocalDevVPN과 페어링 파일이 필요 없습니다. lockdown 루프백은 LocalDevVPN 실행과 페어링 파일 가져오기가 필요합니다.";
+"DDI 狀態：來源 doronz88 倉庫 · 版本 15.8 · 快取 %@ · 雜湊 %@ · 掛載 %@" = "DDI 상태: 소스 doronz88 저장소 · 버전 15.8 · 캐시 %@ · 해시 %@ · 마운트 %@";

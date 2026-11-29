@@ -21,6 +21,13 @@ static NSError *RLSockError(RLErrorCode code, NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
+// errno 留存（ddi-tls-desk §6 盲點）：RLSSLReadFunc 以 errSSLClosedAbort
+// 收尾時，把底層 errno 記在這一格，供 readExactLength 組錯誤訊息時帶出
+// ——-9806 本身分不出 ECONNRESET／EPIPE／ETIMEDOUT。語意：-1＝本次回調
+// 未記錄（未知）；0＝本機主動關閉（_closedFlag／fd<0，無 errno 可言）；
+// >0＝該次硬錯誤的 errno 值。每次進 RLSSLReadFunc 先重置為 -1。
+static __thread int RLLastReadAbortErrno = -1;
+
 @interface RLTLSSocket () {
 @package
     atomic_int _fd;
@@ -161,9 +168,11 @@ static OSStatus RLSSLReadFunc(SSLConnectionRef connection, void *data, size_t *d
     RLTLSSocket *sock = (__bridge RLTLSSocket *)connection;
     size_t requested = *dataLength;
     *dataLength = 0;
+    RLLastReadAbortErrno = -1;
 
     int fd = atomic_load(&sock->_fd);
     if (atomic_load(&sock->_closedFlag) || fd < 0) {
+        RLLastReadAbortErrno = 0;
         return errSSLClosedAbort;
     }
 
@@ -173,6 +182,7 @@ static OSStatus RLSSLReadFunc(SSLConnectionRef connection, void *data, size_t *d
     while (totalRead < requested) {
         if (atomic_load(&sock->_closedFlag)) {
             *dataLength = totalRead;
+            RLLastReadAbortErrno = 0;
             return errSSLClosedAbort;
         }
 
@@ -191,8 +201,12 @@ static OSStatus RLSSLReadFunc(SSLConnectionRef connection, void *data, size_t *d
             if (ready > 0) continue;
             *dataLength = totalRead;
             if (ready == 0) return errSSLWouldBlock;
+            // ready<0：-1 時 errno 為 RLPollFD 帶回的 SO_ERROR／poll errno；
+            // -2（被 close 喚醒）時 RLPollFD 已把 errno 設為 ECANCELED。
+            RLLastReadAbortErrno = errno;
             return errSSLClosedAbort;
         }
+        RLLastReadAbortErrno = errno;
         *dataLength = totalRead;
         return errSSLClosedAbort;
     }
@@ -580,8 +594,19 @@ static OSStatus RLSSLWriteFunc(SSLConnectionRef connection, const void *data, si
                 return nil;
             }
             if (error) {
-                *error = RLSockError(RLErrorSocketIO,
-                                     [NSString stringWithFormat:@"TLS read failed (OSStatus %d)", (int)st]);
+                // errno 留存（ddi-tls-desk §6）：把 RLSSLReadFunc 記下的
+                // 底層 errno 帶進訊息，讓 -9806 在日誌上分得出成因。
+                NSString *message;
+                if (RLLastReadAbortErrno > 0) {
+                    message = [NSString stringWithFormat:@"TLS read failed (OSStatus %d, errno %d: %s)",
+                               (int)st, RLLastReadAbortErrno, strerror(RLLastReadAbortErrno)];
+                } else if (RLLastReadAbortErrno == 0) {
+                    message = [NSString stringWithFormat:@"TLS read failed (OSStatus %d, locally closed)",
+                               (int)st];
+                } else {
+                    message = [NSString stringWithFormat:@"TLS read failed (OSStatus %d)", (int)st];
+                }
+                *error = RLSockError(RLErrorSocketIO, message);
             }
             return nil;
         } else {

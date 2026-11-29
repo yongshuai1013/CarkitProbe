@@ -65,6 +65,19 @@ enum DDIStore {
         return nil
     }
 
+    /// 快取兩檔是否在位且大小相符（僅 stat，不讀內容、不驗雜湊）；
+    /// 供界面狀態列顯示「快取有無」，雜湊是否驗過另由掛載流程判定。
+    static func cacheFilesPresent() -> Bool {
+        func sizeMatches(_ url: URL, _ expected: Int) -> Bool {
+            guard
+                let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                let size = (attributes[.size] as? NSNumber)?.intValue
+            else { return false }
+            return size == expected
+        }
+        return sizeMatches(imageURL, dmgExpectedSize) && sizeMatches(signatureURL, sigExpectedSize)
+    }
+
     /// 讀取已快取且驗證通過的 DDI；缺檔或驗證不過返回 nil（不符原因經
     /// `problem` 帶出，供日誌如實記錄）。
     static func loadVerifiedCache(problem: inout String?) -> (image: Data, signature: Data)? {
