@@ -19,7 +19,7 @@ enum PairingError: Error, CustomStringConvertible {
         case .keyCreate(let m): return "SecKey 建立失敗：\(m)"
         case .certCreate(let k): return "憑證建立失敗：\(k)"
         case .keychain(let s, let w): return "Keychain \(w) 失敗 OSStatus=\(s)"
-        case .identity(let s): return "身份查詢失敗 OSStatus=\(s)"
+        case .identity(let s): return "身份查詢失敗（三式全滅） OSStatus=\(s)"
         }
     }
 }
@@ -215,9 +215,8 @@ struct PairingRecord {
 
     /// 以 Host 私鑰＋Host 憑證在 App keychain 內組出 TLS 用 SecIdentity。
     /// 分段記誌：憑證建立／私鑰入圈／憑證入圈／身份查詢，各記成敗＋OSStatus。
-    /// 身份查詢的 kSecMatchItemList 餵「入圈取回的 item ref」——
-    /// 舊碼餵記憶體內的 SecKey／SecCertificate 物件，真機回 -50
-    /// （2026-11-29 run #7 實證：私鑰建立成功後死在身份組裝）。
+    /// 身份查詢走修復六備援鏈（甲／乙／丙三式＋憑證 SHA-256 驗身）：
+    /// 雙件 kSecMatchItemList 查詢字典真機回 -50（run #11 實證）。
     func makeIdentity(log: (String) -> Void = { _ in }) throws -> SecIdentity {
         let secKey = try makeHostPrivateKey(log: log)
         let cert = try makeCertificate(fromField: hostCertificatePEM, label: "HostCertificate", log: log)
@@ -230,7 +229,9 @@ struct PairingRecord {
         SecItemDelete([kSecClass as String: kSecClassCertificate,
                        kSecAttrLabel as String: certLabel] as CFDictionary)
 
-        let keyItem = try addToKeychain(
+        // 私鑰入圈取回的 item ref 不再餵身份查詢（修復六備援鏈
+        // 改以憑證件為錨），鑰匙本體留在圈內供身份配對
+        _ = try addToKeychain(
             query: [
                 kSecClass as String: kSecClassKey,
                 kSecValueRef as String: secKey,
@@ -259,20 +260,70 @@ struct PairingRecord {
             ],
             step: "憑證入圈", log: log)
 
-        // 新版 SDK 已移除 SecIdentityCreateWithCertificate，改以 keychain 查詢組 identity；
-        // 匹配列表用入圈取回的 item ref（certItem／keyItem），不用記憶體物件
-        var out: CFTypeRef?
-        let queryStatus = SecItemCopyMatching([
-            kSecClass as String: kSecClassIdentity,
-            kSecMatchItemList as String: [certItem, keyItem],
-            kSecReturnRef as String: kCFBooleanTrue!,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ] as CFDictionary, &out)
-        guard queryStatus == errSecSuccess, let out else {
-            log("身份查詢失敗：OSStatus=\(queryStatus)")
-            throw PairingError.identity(queryStatus)
+        // MARK: - 身份查詢備援鏈（修復六）
+        // run #11 真機實證：入圈四步全過，身份查詢以 -50
+        // （errSecParam）被拒——kSecClassIdentity＋kSecMatchItemList
+        // 同時餵 certItem 與 keyItem 兩件的查詢字典本身不合規。
+        // 改依序三式，每式各記成功／失敗＋OSStatus；取到身份後
+        // 以 SecIdentityCopyCertificate 取回憑證、與 HostCertificate
+        // DER 的 SHA-256 比對驗身，相符才採用、不符續用下一式，
+        // 三式全滅才判失敗。
+        let expectedHash = PairingRecord.sha256Hex(SecCertificateCopyData(cert) as Data)
+
+        func verifyIdentity(_ identity: SecIdentity, attempt: String) -> Bool {
+            var idCert: SecCertificate?
+            let copyStatus = SecIdentityCopyCertificate(identity, &idCert)
+            guard copyStatus == errSecSuccess, let idCert else {
+                log("身份驗證：憑證不符（\(attempt)、取回憑證失敗 OSStatus=\(copyStatus)）")
+                return false
+            }
+            let der = SecCertificateCopyData(idCert) as Data
+            if PairingRecord.sha256Hex(der) == expectedHash {
+                log("身份驗證：憑證相符（\(attempt)）")
+                return true
+            }
+            log("身份驗證：憑證不符（\(attempt)）")
+            return false
         }
-        log("身份查詢成功：SecIdentity 已組裝")
-        return (out as! SecIdentity)
+
+        let attempts: [(name: String, query: [String: Any])] = [
+            // 甲：match list 只餵憑證件單件
+            ("甲", [
+                kSecClass as String: kSecClassIdentity,
+                kSecMatchItemList as String: [certItem],
+                kSecReturnRef as String: kCFBooleanTrue!,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]),
+            // 乙：不帶 match list，直接取圈內第一個身份（圈內只有自家件）
+            ("乙", [
+                kSecClass as String: kSecClassIdentity,
+                kSecReturnRef as String: kCFBooleanTrue!,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]),
+            // 丙：以憑證 label 過濾重試
+            ("丙", [
+                kSecClass as String: kSecClassIdentity,
+                kSecAttrLabel as String: certLabel,
+                kSecReturnRef as String: kCFBooleanTrue!,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]),
+        ]
+        var lastStatus: OSStatus = errSecParam
+        for attempt in attempts {
+            var out: CFTypeRef?
+            let st = SecItemCopyMatching(attempt.query as CFDictionary, &out)
+            lastStatus = st
+            guard st == errSecSuccess, let out else {
+                log("身份查詢失敗（\(attempt.name)式）：OSStatus=\(st)")
+                continue
+            }
+            let identity = (out as! SecIdentity)
+            if verifyIdentity(identity, attempt: "\(attempt.name)式") {
+                log("身份查詢成功（\(attempt.name)式）：SecIdentity 已組裝")
+                return identity
+            }
+        }
+        log("身份查詢失敗：三式全滅 OSStatus=\(lastStatus)")
+        throw PairingError.identity(lastStatus)
     }
 }
